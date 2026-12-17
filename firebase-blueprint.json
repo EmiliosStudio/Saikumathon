@@ -1,0 +1,109 @@
+{
+  "entities": {
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private Saikumathon account profile containing PII (email), avatar, economy balances, and stats. Strictly owner-only.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-.]+$" },
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_\\-.]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "avatarUrl": { "type": "string", "maxLength": 80000 },
+        "elo": { "type": "integer" },
+        "coins": { "type": "integer" },
+        "xp": { "type": "integer" },
+        "streak": { "type": "integer" },
+        "previousStreak": { "type": "integer" },
+        "streakFreezes": { "type": "integer" },
+        "hintCredits": { "type": "integer" },
+        "undoTokens": { "type": "integer" },
+        "lastDailyDate": { "type": "string", "maxLength": 20 },
+        "wins": { "type": "integer" },
+        "losses": { "type": "integer" },
+        "draws": { "type": "integer" },
+        "completedChallenges": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "usernameLower",
+        "email",
+        "avatarUrl",
+        "elo",
+        "coins",
+        "xp",
+        "streak",
+        "previousStreak",
+        "streakFreezes",
+        "hintCredits",
+        "undoTokens",
+        "lastDailyDate",
+        "wins",
+        "losses",
+        "draws",
+        "completedChallenges",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LessonProgress": {
+      "title": "LessonProgress",
+      "description": "Per-lesson completion record under /users/{uid}/lessons/{lessonId} to support 100+ lessons without unbounded arrays.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lessonId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "lessonId", "completedAt"]
+    },
+    "UsernameLookup": {
+      "title": "UsernameLookup",
+      "description": "Non-PII username reservation document mapping lowercase username to uid and display username.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "createdAt", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public leaderboard ranking row without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "avatarUrl": { "type": "string", "maxLength": 80000 },
+        "elo": { "type": "integer" },
+        "wins": { "type": "integer" },
+        "xp": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "avatarUrl", "elo", "wins", "xp", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Owner-only private user profile and economy balances."
+    },
+    "/users/{userId}/lessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/LessonProgress" },
+      "description": "Completed Academy lessons subcollection gated by parent user profile."
+    },
+    "/usernames/{usernameLower}": {
+      "schema": { "$ref": "#/entities/UsernameLookup" },
+      "description": "Username reservation without PII; get-only for conflict checks, never listable."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public non-PII leaderboard entries ordered by elo."
+    }
+  }
+}

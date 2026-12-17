@@ -1,0 +1,6 @@
+{
+  "name": "Saikumathon",
+  "description": "Evolución del ajedrez en tablero 10x10 con partidas online, bots de 5 niveles, retos diarios y academia interactiva.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
