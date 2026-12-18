@@ -10,6 +10,7 @@ import {
   signInWithPopup,
   signOut,
   updatePassword,
+  updateProfile,
   verifyBeforeUpdateEmail,
 } from 'firebase/auth';
 import {
@@ -40,6 +41,89 @@ export const firebaseApp = initializeApp(firebaseConfig);
 export const auth = getAuth(firebaseApp);
 export const db = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export function isFirebaseUserReady(
+  fbUser: { isAnonymous?: boolean } | null | undefined
+): boolean {
+  return Boolean(fbUser && !fbUser.isAnonymous);
+}
+
+export function formatFirebaseAuthError(err: unknown, lang: 'es' | 'en' = 'es'): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+
+  if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+    return '';
+  }
+  if (code === 'auth/cancelled-popup-request') {
+    return lang === 'es'
+      ? 'Se canceló la ventana anterior. Pulsa de nuevo para iniciar con Google.'
+      : 'Previous popup was cancelled. Click again to sign in with Google.';
+  }
+  if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+    return lang === 'es'
+      ? `El dominio "${host}" no está autorizado en Firebase. Añádelo en Firebase Console -> Authentication -> Settings -> Authorized domains.`
+      : `Domain "${host}" is not authorized in Firebase. Add it in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+  }
+  if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+    return lang === 'es'
+      ? 'El navegador bloqueó la ventana emergente de Google. Permite las ventanas emergentes para este sitio e inténtalo de nuevo.'
+      : 'Your browser blocked the Google sign-in popup. Please allow popups for this site and try again.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return lang === 'es'
+      ? 'Este método de acceso no está habilitado todavía en Firebase Authentication.'
+      : 'This sign-in method is not enabled in Firebase Authentication yet.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return lang === 'es'
+      ? 'Ese correo electrónico ya está registrado. Inicia sesión o restaura tu contraseña.'
+      : 'That email is already registered. Sign in or reset your password.';
+  }
+  if (code === 'auth/weak-password') {
+    return lang === 'es'
+      ? 'La contraseña debe tener al menos 6 caracteres.'
+      : 'Password must be at least 6 characters.';
+  }
+  if (code === 'auth/invalid-email') {
+    return lang === 'es'
+      ? 'El correo electrónico no tiene un formato válido.'
+      : 'Invalid email address format.';
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return lang === 'es'
+      ? 'Usuario, correo o contraseña incorrectos.'
+      : 'Incorrect username, email, or password.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return lang === 'es'
+      ? 'Demasiados intentos seguidos. Espera unos minutos e inténtalo de nuevo.'
+      : 'Too many attempts. Please wait a few minutes and try again.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return lang === 'es'
+      ? 'Error de red al conectar con Firebase. Revisa tu conexión.'
+      : 'Network error connecting to Firebase. Check your connection.';
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return lang === 'es'
+      ? 'Ya existe una cuenta con ese correo usando otro método de inicio de sesión.'
+      : 'An account already exists with this email using a different sign-in method.';
+  }
+
+  return lang === 'es'
+    ? `No se pudo completar el acceso con Firebase${code ? ` (${code})` : ''}.`
+    : `Could not complete Firebase sign-in${code ? ` (${code})` : ''}.`;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -136,7 +220,7 @@ export function getOnlineTabSessionId(uid: string): string {
 
 export async function syncVerifiedUserToFirestore(profile: UserProfile): Promise<void> {
   const currentUser = auth.currentUser;
-  if (!currentUser || !currentUser.emailVerified) {
+  if (!currentUser || currentUser.isAnonymous) {
     return;
   }
 
@@ -194,16 +278,22 @@ export async function syncVerifiedUserToFirestore(profile: UserProfile): Promise
       { merge: true }
     );
 
-    await setDoc(
-      doc(db, 'usernames', usernameLower),
-      {
+    const existingUnameSnap = await getDocFromServer(doc(db, 'usernames', usernameLower)).catch(
+      () => null
+    );
+    if (!existingUnameSnap || !existingUnameSnap.exists()) {
+      await setDoc(doc(db, 'usernames', usernameLower), {
         uid,
         username: safeUsername,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+      }).catch(() => undefined);
+    } else if (existingUnameSnap.data()?.uid === uid && existingUnameSnap.data()?.username !== safeUsername) {
+      await updateDoc(doc(db, 'usernames', usernameLower), {
+        username: safeUsername,
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    }
   } catch (err) {
     if (err instanceof Error && err.message.includes('Missing or insufficient permissions')) {
       handleFirestoreError(err, OperationType.WRITE, userPath);
@@ -213,7 +303,7 @@ export async function syncVerifiedUserToFirestore(profile: UserProfile): Promise
 
 export async function syncLessonToFirestore(lessonId: string): Promise<void> {
   const currentUser = auth.currentUser;
-  if (!currentUser || !currentUser.emailVerified) return;
+  if (!currentUser || currentUser.isAnonymous) return;
   const uid = currentUser.uid;
   const path = `users/${uid}/lessons/${lessonId}`;
   try {
@@ -302,7 +392,7 @@ export function startFirestorePresence(
   onCountsChange: (onlineCount: number, queueCount: number) => void
 ): () => void {
   const currentUser = auth.currentUser;
-  if (!currentUser || !currentUser.emailVerified) {
+  if (!currentUser || currentUser.isAnonymous) {
     return () => undefined;
   }
 
@@ -408,7 +498,7 @@ export function enterFirestoreMatchmaking(options: {
   onError?: (err: unknown) => void;
 }): () => Promise<void> {
   const currentUser = auth.currentUser;
-  if (!currentUser || !currentUser.emailVerified) {
+  if (!currentUser || currentUser.isAnonymous) {
     options.onNoPlayersYet();
     return async () => undefined;
   }
@@ -827,7 +917,7 @@ export async function submitFirestoreMove(params: {
   negraRemaining: number;
 }): Promise<boolean> {
   const currentUser = auth.currentUser;
-  if (!currentUser || !currentUser.emailVerified) return false;
+  if (!currentUser || currentUser.isAnonymous) return false;
   const uid = currentUser.uid;
   const batch = writeBatch(db);
   const matchRef = doc(db, 'online_matches', params.matchId);
@@ -870,7 +960,7 @@ export async function finishFirestoreMatch(params: {
   negraRemaining: number;
 }): Promise<void> {
   const currentUser = auth.currentUser;
-  if (!currentUser || !currentUser.emailVerified) return;
+  if (!currentUser || currentUser.isAnonymous) return;
   try {
     await updateDoc(doc(db, 'online_matches', params.matchId), {
       status: params.status,
@@ -893,5 +983,6 @@ export {
   signInWithPopup,
   signOut,
   updatePassword,
+  updateProfile,
   verifyBeforeUpdateEmail,
 };

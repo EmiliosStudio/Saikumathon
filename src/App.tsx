@@ -35,7 +35,9 @@ import {
   auth,
   fetchLeaderboardFromFirestore,
   signOut as firebaseSignOut,
+  formatFirebaseAuthError,
   googleProvider,
+  isFirebaseUserReady,
   loadUserProfileFromFirestore,
   onAuthStateChanged,
   signInWithPopup,
@@ -49,7 +51,9 @@ import {
   isStaticHosting,
   loadStaticUser,
   parseJsonSafe,
+  saveLocalAccount,
   saveStaticUser,
+  syncLocalAccountProfile,
 } from './utils/api.ts';
 import { setSoundMuted } from './utils/sounds.ts';
 
@@ -66,6 +70,7 @@ export default function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authToken, setAuthToken] = useState<string>('');
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'forgot' | null>(null);
+  const [authModalError, setAuthModalError] = useState<string>('');
   const [guestLessons, setGuestLessons] = useState<string[]>(() => {
     if (typeof window === 'undefined') return [];
     try {
@@ -94,8 +99,8 @@ export default function App() {
   const [onlineCount, setOnlineCount] = useState(1);
   const [queueCount, setQueueCount] = useState(0);
   const [wsConnected, setWsConnected] = useState(false);
-  const [firebaseVerified, setFirebaseVerified] = useState<boolean>(
-    () => Boolean(auth.currentUser && auth.currentUser.emailVerified)
+  const [firebaseVerified, setFirebaseVerified] = useState<boolean>(() =>
+    isFirebaseUserReady(auth.currentUser)
   );
   const [wsEvent, setWsEvent] = useState<Record<string, unknown> | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -147,8 +152,9 @@ export default function App() {
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
         const res = await fetch('/api/auth/me', { headers });
         const data = await parseJsonSafe<{ user?: UserProfile | null; token?: string }>(res);
-        if (res.ok && data) {
-          setUser(data.user || null);
+        if (res.ok && data?.user) {
+          setUser(data.user);
+          syncLocalAccountProfile(data.user);
           if (data.token) setAuthToken(data.token);
           fetchLeaderboard();
           return;
@@ -159,7 +165,7 @@ export default function App() {
         const cloud = await loadUserProfileFromFirestore(fbUid);
         if (cloud) {
           setUser(cloud);
-          saveStaticUser(cloud);
+          syncLocalAccountProfile(cloud);
           fetchLeaderboard();
           return;
         }
@@ -176,16 +182,16 @@ export default function App() {
     refreshProfile();
   }, []);
 
-  // Track Firebase Auth readiness for real-time Firestore multiplayer on static hosting
+  // Track Firebase Auth readiness for real-time Firestore sync & online multiplayer
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      const verified = Boolean(fbUser && fbUser.emailVerified);
-      setFirebaseVerified(verified);
-      if (verified && fbUser) {
+      const ready = isFirebaseUserReady(fbUser);
+      setFirebaseVerified(ready);
+      if (ready && fbUser) {
         const cloud = await loadUserProfileFromFirestore(fbUser.uid).catch(() => null);
         if (cloud) {
           setUser((prev) => prev || cloud);
-          saveStaticUser(cloud);
+          syncLocalAccountProfile(cloud);
         }
         fetchLeaderboard();
       }
@@ -272,7 +278,7 @@ export default function App() {
   const handleAuthenticated = (nextUser: UserProfile, token: string) => {
     setUser(nextUser);
     setAuthToken(token);
-    if (isStaticHosting()) saveStaticUser(nextUser);
+    syncLocalAccountProfile(nextUser);
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'auth_sync', token }));
     }
@@ -282,7 +288,7 @@ export default function App() {
 
   const handleProfileUpdated = (nextUser: UserProfile) => {
     setUser(nextUser);
-    if (isStaticHosting()) saveStaticUser(nextUser);
+    syncLocalAccountProfile(nextUser);
     syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
     fetchLeaderboard();
   };
@@ -336,6 +342,7 @@ export default function App() {
         const data = await parseJsonSafe<{ user?: UserProfile }>(res);
         if (res.ok && data?.user) {
           setUser(data.user);
+          syncLocalAccountProfile(data.user);
           syncVerifiedUserToFirestore(data.user).catch(() => undefined);
           syncLessonToFirestore(lessonId).catch(() => undefined);
           fetchLeaderboard();
@@ -350,7 +357,7 @@ export default function App() {
           completedLessons: [...user.completedLessons, lessonId],
         };
         setUser(nextUser);
-        saveStaticUser(nextUser);
+        syncLocalAccountProfile(nextUser);
         syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
         syncLessonToFirestore(lessonId).catch(() => undefined);
       }
@@ -392,6 +399,7 @@ export default function App() {
         const data = await parseJsonSafe<{ user?: UserProfile }>(res);
         if (res.ok && data?.user) {
           setUser(data.user);
+          syncLocalAccountProfile(data.user);
           syncVerifiedUserToFirestore(data.user).catch(() => undefined);
           fetchLeaderboard();
           return;
@@ -408,7 +416,7 @@ export default function App() {
         completedLessons: Array.from(nextSet),
       };
       setUser(nextUser);
-      saveStaticUser(nextUser);
+      syncLocalAccountProfile(nextUser);
       syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
     } catch {
       // Ignore
@@ -431,6 +439,7 @@ export default function App() {
         const data = await parseJsonSafe<{ user?: UserProfile }>(res);
         if (res.ok && data?.user) {
           setUser(data.user);
+          syncLocalAccountProfile(data.user);
           syncVerifiedUserToFirestore(data.user).catch(() => undefined);
           fetchLeaderboard();
           return;
@@ -445,7 +454,7 @@ export default function App() {
           completedChallenges: [...user.completedChallenges, challengeId],
         };
         setUser(nextUser);
-        saveStaticUser(nextUser);
+        syncLocalAccountProfile(nextUser);
         syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
       }
     } catch {
@@ -469,6 +478,7 @@ export default function App() {
         const data = await parseJsonSafe<{ user?: UserProfile }>(res);
         if (res.ok && data?.user) {
           setUser(data.user);
+          syncLocalAccountProfile(data.user);
           syncVerifiedUserToFirestore(data.user).catch(() => undefined);
           fetchLeaderboard();
           return;
@@ -483,7 +493,7 @@ export default function App() {
         coins: user.coins + (outcome === 'win' ? 20 : 5),
       };
       setUser(nextUser);
-      saveStaticUser(nextUser);
+      syncLocalAccountProfile(nextUser);
       syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
     } catch {
       // Ignore
@@ -501,7 +511,7 @@ export default function App() {
       coins: user.coins + (outcome === 'win' ? 45 : outcome === 'draw' ? 20 : 10),
     };
     setUser(nextUser);
-    saveStaticUser(nextUser);
+    syncLocalAccountProfile(nextUser);
     await syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
     fetchLeaderboard();
   };
@@ -518,6 +528,7 @@ export default function App() {
         }).catch(() => null);
         const data = res ? await parseJsonSafe<{ user?: UserProfile; token?: string }>(res) : null;
         if (res?.ok && data?.user) {
+          await saveLocalAccount(data.user);
           handleAuthenticated(data.user, data.token || idToken);
           return;
         }
@@ -552,8 +563,10 @@ export default function App() {
         completedChallenges: [],
         firebaseUid: cred.user.uid,
       };
+      await saveLocalAccount(profile);
       handleAuthenticated(profile, idToken);
-    } catch {
+    } catch (err) {
+      setAuthModalError(formatFirebaseAuthError(err, lang));
       setAuthModalMode('login');
     }
   };
@@ -574,6 +587,7 @@ export default function App() {
         if (data) {
           if (!res.ok || !data.user) return false;
           setUser(data.user);
+          syncLocalAccountProfile(data.user);
           syncVerifiedUserToFirestore(data.user).catch(() => undefined);
           return true;
         }
@@ -581,7 +595,7 @@ export default function App() {
       if (user.hintCredits <= 0) return false;
       const nextUser: UserProfile = { ...user, hintCredits: user.hintCredits - 1 };
       setUser(nextUser);
-      saveStaticUser(nextUser);
+      syncLocalAccountProfile(nextUser);
       syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
       return true;
     } catch {
@@ -830,7 +844,10 @@ export default function App() {
             ) : (
               <button
                 type="button"
-                onClick={() => setAuthModalMode('login')}
+                onClick={() => {
+                  setAuthModalError('');
+                  setAuthModalMode('login');
+                }}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#d4a843] hover:bg-[#e0b653] text-[#121212] font-semibold text-xs whitespace-nowrap"
               >
                 <User className="w-3.5 h-3.5" />
@@ -901,7 +918,10 @@ export default function App() {
               queueCount={queueCount}
               leaderboard={leaderboard}
               onNavigate={setSection}
-              onOpenAuth={() => setAuthModalMode('login')}
+              onOpenAuth={() => {
+                setAuthModalError('');
+                setAuthModalMode('login');
+              }}
               onOpenStore={() => setShowStore(true)}
             />
           )}
@@ -963,7 +983,11 @@ export default function App() {
         <AuthModal
           lang={lang}
           initialMode={authModalMode}
-          onClose={() => setAuthModalMode(null)}
+          initialError={authModalError}
+          onClose={() => {
+            setAuthModalMode(null);
+            setAuthModalError('');
+          }}
           onAuthenticated={handleAuthenticated}
         />
       )}

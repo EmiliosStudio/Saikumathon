@@ -1,7 +1,7 @@
 # Security Specification — Saikumathon Firestore Rules
 
 ## 1. Data Invariants
-1. **Owner-Only PII Isolation (`/users/{userId}`)**: User documents containing `email` and `avatarUrl` can ONLY be read (`get`) and written (`create`, `update`) by the verified authenticated owner (`request.auth.uid == userId && request.auth.token.email_verified == true`). Blanket `list` is forbidden.
+1. **Owner-Only PII Isolation (`/users/{userId}`)**: User documents containing `email` and `avatarUrl` can ONLY be read (`get`) and written (`create`, `update`) by the authenticated non-anonymous owner (`request.auth.uid == userId && request.auth.token.firebase.sign_in_provider != 'anonymous'`). Blanket `list` is forbidden.
 2. **Relational Subcollection Gate (`/users/{userId}/lessons/{lessonId}`)**: A lesson completion record cannot exist without a parent `/users/{userId}` document verified via `exists(/databases/$(database)/documents/users/$(userId))`, and `uid` must equal `request.auth.uid`.
 3. **Immutable Identity & Creation Timestamp**: `uid` and `createdAt` cannot be modified after creation (`incoming().uid == existing().uid && incoming().createdAt == existing().createdAt`).
 4. **Server Timestamps**: `createdAt` on create and `updatedAt` / `completedAt` / `lastSeen` on write MUST equal `request.time`.
@@ -15,7 +15,7 @@
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Identity Spoofing on User Create**: Write `/users/victim_uid` while signed in as `attacker_uid` with `{ uid: "victim_uid", ... }`. -> `PERMISSION_DENIED`.
 2. **Shadow Field Injection (User Create)**: Write `/users/attacker_uid` with valid fields plus ghost key `{ isAdmin: true }`. -> `PERMISSION_DENIED`.
-3. **Unverified Email Write**: Authenticated user with `email_verified: false` writes `/users/attacker_uid` or `/online_queue/{sessionId}`. -> `PERMISSION_DENIED`.
+3. **Anonymous / Unauthenticated Write**: Anonymous or unauthenticated caller writes `/users/attacker_uid` or `/online_queue/{sessionId}`. -> `PERMISSION_DENIED`.
 4. **Client Timestamp Forgery**: Write `/users/attacker_uid` or `/online_matches/{matchId}` with `createdAt: "2020-01-01T00:00:00Z"` instead of `request.time`. -> `PERMISSION_DENIED`.
 5. **Cross-User PII Read & Match Eavesdrop**: Signed-in `attacker_uid` executes `getDoc(/users/victim_uid)` or `getDoc(/online_matches/private_match)`. -> `PERMISSION_DENIED`.
 6. **Collection Scraping (`list`)**: Signed-in `attacker_uid` executes `getDocs` on `/users`, `/usernames`, or `/online_matches`. -> `PERMISSION_DENIED`.

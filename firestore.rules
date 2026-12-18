@@ -21,7 +21,7 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
     function isOwner(userId) {
@@ -311,31 +311,26 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'username',
-            'usernameLower',
-            'email',
-            'avatarUrl',
-            'updatedAt'
-          ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'elo',
-            'coins',
-            'xp',
-            'streak',
-            'previousStreak',
-            'streakFreezes',
-            'hintCredits',
-            'undoTokens',
-            'lastDailyDate',
-            'wins',
-            'losses',
-            'draws',
-            'completedChallenges',
-            'updatedAt'
-          ])
-        );
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'username',
+          'usernameLower',
+          'email',
+          'avatarUrl',
+          'elo',
+          'coins',
+          'xp',
+          'streak',
+          'previousStreak',
+          'streakFreezes',
+          'hintCredits',
+          'undoTokens',
+          'lastDailyDate',
+          'wins',
+          'losses',
+          'draws',
+          'completedChallenges',
+          'updatedAt'
+        ]);
       allow delete: if false;
 
       // Completed Academy Lessons Subcollection (Master Gate checks parent user doc)

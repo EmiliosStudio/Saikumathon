@@ -3,6 +3,7 @@ import { KeyRound, Lock, Mail, User, X } from 'lucide-react';
 import {
   auth,
   createUserWithEmailAndPassword,
+  formatFirebaseAuthError,
   googleProvider,
   loadUserProfileFromFirestore,
   sendEmailVerification,
@@ -10,10 +11,21 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   syncVerifiedUserToFirestore,
+  updateProfile,
 } from '../firebase.ts';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import type { Lang } from '../i18n/translations.ts';
-import { loadStaticUser, parseJsonSafe, saveStaticUser } from '../utils/api.ts';
+import {
+  authenticateLocalAccount,
+  confirmLocalPasswordReset,
+  createLocalPasswordResetCode,
+  findLocalAccountByIdentifier,
+  isStaticHosting,
+  loadStaticUser,
+  parseJsonSafe,
+  saveLocalAccount,
+  saveStaticUser,
+} from '../utils/api.ts';
 
 export interface UserProfile {
   id: string;
@@ -40,6 +52,7 @@ export interface UserProfile {
 interface AuthModalProps {
   lang: Lang;
   initialMode?: 'login' | 'register' | 'forgot';
+  initialError?: string;
   onClose: () => void;
   onAuthenticated: (user: UserProfile, token: string) => void;
 }
@@ -47,6 +60,7 @@ interface AuthModalProps {
 export const AuthModal: React.FC<AuthModalProps> = ({
   lang,
   initialMode = 'login',
+  initialError = '',
   onClose,
   onAuthenticated,
 }) => {
@@ -66,7 +80,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [newPassword, setNewPassword] = useState('');
 
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState(initialError);
   const [infoMsg, setInfoMsg] = useState('');
 
   const makeFallbackProfile = (
@@ -108,40 +122,77 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     preferredUsername?: string,
     firebaseUser?: { uid: string; email: string | null; displayName: string | null; photoURL: string | null }
   ) => {
-    try {
-      const res = await fetch('/api/auth/firebase-sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-        body: JSON.stringify({ idToken, preferredUsername }),
-      });
-      const data = await parseJsonSafe<{ user: UserProfile; token: string; error?: string }>(res);
-      if (data) {
-        if (!res.ok) {
-          throw new Error(data.error || 'Error al sincronizar con Firebase');
+    const uid = firebaseUser?.uid || auth.currentUser?.uid || `fb_${Date.now()}`;
+    const cloudProfile = await loadUserProfileFromFirestore(uid).catch(() => null);
+
+    if (!isStaticHosting()) {
+      try {
+        const res = await fetch('/api/auth/firebase-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+          body: JSON.stringify({ idToken, preferredUsername }),
+        });
+        const data = await parseJsonSafe<{ user: UserProfile; token: string; error?: string }>(res);
+        if (res.ok && data?.user) {
+          let merged = data.user;
+          if (
+            cloudProfile &&
+            merged.xp === 0 &&
+            merged.wins === 0 &&
+            merged.completedLessons.length === 0 &&
+            (cloudProfile.xp > 0 ||
+              cloudProfile.wins > 0 ||
+              cloudProfile.completedLessons.length > 0 ||
+              cloudProfile.completedChallenges.length > 0)
+          ) {
+            merged = {
+              ...merged,
+              coins: cloudProfile.coins,
+              xp: cloudProfile.xp,
+              streak: cloudProfile.streak,
+              previousStreak: cloudProfile.previousStreak,
+              streakFreezes: cloudProfile.streakFreezes,
+              hintCredits: cloudProfile.hintCredits,
+              undoTokens: cloudProfile.undoTokens,
+              lastDailyDate: cloudProfile.lastDailyDate,
+              wins: cloudProfile.wins,
+              losses: cloudProfile.losses,
+              draws: cloudProfile.draws,
+              completedLessons: cloudProfile.completedLessons,
+              completedChallenges: cloudProfile.completedChallenges,
+              avatarUrl: cloudProfile.avatarUrl || merged.avatarUrl,
+            };
+          }
+          await syncVerifiedUserToFirestore(merged).catch(() => undefined);
+          await saveLocalAccount(merged);
+          saveStaticUser(merged);
+          return { user: merged, token: data.token };
         }
-        await syncVerifiedUserToFirestore(data.user).catch(() => undefined);
-        return { user: data.user, token: data.token };
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('sincronizar')) {
-        throw err;
+      } catch (err) {
+        console.warn('Server firebase-sync unavailable, falling back to Firestore profile:', err);
       }
     }
 
-    // Static hosting fallback (GitHub Pages without Node API): use Firestore + local persistence
-    const uid = firebaseUser?.uid || auth.currentUser?.uid || `fb_${Date.now()}`;
-    const existingCloud = await loadUserProfileFromFirestore(uid);
-    const existingLocal = loadStaticUser();
+    // Direct Firestore + local persistence fallback (GitHub Pages or if Express sync failed)
+    const existingLocal =
+      findLocalAccountByIdentifier(uid)?.profile ||
+      (firebaseUser?.email ? findLocalAccountByIdentifier(firebaseUser.email)?.profile : null) ||
+      loadStaticUser();
+
     const profile =
-      existingCloud ||
-      (existingLocal && existingLocal.id === uid ? existingLocal : null) ||
+      cloudProfile ||
+      (existingLocal && (existingLocal.id === uid || existingLocal.firebaseUid === uid)
+        ? existingLocal
+        : null) ||
       makeFallbackProfile(
         uid,
         preferredUsername || firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Player',
         firebaseUser?.email ?? auth.currentUser?.email ?? null,
         firebaseUser?.photoURL || null
       );
+
     await syncVerifiedUserToFirestore(profile).catch(() => undefined);
+    await saveLocalAccount(profile);
     saveStaticUser(profile);
     return { user: profile, token: idToken };
   };
@@ -161,12 +212,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       onAuthenticated(synced.user, synced.token);
       onClose();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('popup-closed-by-user')) {
-        setErrorMsg('');
-      } else {
-        setErrorMsg('No se pudo completar el inicio con Google en Firebase.');
-      }
+      setErrorMsg(formatFirebaseAuthError(err, lang));
     } finally {
       setLoading(false);
     }
@@ -176,60 +222,91 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     e.preventDefault();
     setErrorMsg('');
     setLoading(true);
-    try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-        body: JSON.stringify({ username, password }),
-      }).catch(() => null);
-      const data = res ? await parseJsonSafe<{ user: UserProfile; token: string; error?: string }>(res) : null;
+    const ident = username.trim();
+    const cachedLocal = findLocalAccountByIdentifier(ident);
+    const candidateEmail = ident.includes('@') ? ident : cachedLocal?.profile.email || '';
 
-      if (res && res.ok && data) {
-        const loginEmail = data.user?.email || (username.includes('@') ? username.trim() : '');
-        if (loginEmail) {
-          await signInWithEmailAndPassword(auth, loginEmail, password).catch(() => undefined);
-          await syncVerifiedUserToFirestore(data.user).catch(() => undefined);
+    try {
+      // 1. Try Express backend login when available
+      if (!isStaticHosting()) {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+          body: JSON.stringify({ username: ident, password }),
+        }).catch(() => null);
+        const data = res
+          ? await parseJsonSafe<{ user: UserProfile; token: string; error?: string }>(res)
+          : null;
+
+        if (res && res.ok && data?.user) {
+          const loginEmail = data.user.email || candidateEmail;
+          if (loginEmail) {
+            await signInWithEmailAndPassword(auth, loginEmail, password).catch(() => undefined);
+          }
+          const finalUser: UserProfile = {
+            ...data.user,
+            firebaseUid: data.user.firebaseUid || auth.currentUser?.uid || null,
+          };
+          await syncVerifiedUserToFirestore(finalUser).catch(() => undefined);
+          await saveLocalAccount(finalUser, password);
+          saveStaticUser(finalUser);
+          onAuthenticated(finalUser, data.token);
+          onClose();
+          return;
         }
-        onAuthenticated(data.user, data.token);
+      }
+
+      // 2. Try Firebase Email/Password authentication (works across devices & GitHub Pages)
+      let firebaseError: unknown = null;
+      if (candidateEmail) {
+        try {
+          const cred = await signInWithEmailAndPassword(auth, candidateEmail, password);
+          const idToken = await cred.user.getIdToken();
+          const synced = await syncFirebaseTokenToServer(
+            idToken,
+            cachedLocal?.profile.username || cred.user.displayName || undefined,
+            {
+              uid: cred.user.uid,
+              email: cred.user.email,
+              displayName: cred.user.displayName,
+              photoURL: cred.user.photoURL,
+            }
+          );
+          await saveLocalAccount(synced.user, password);
+          saveStaticUser(synced.user);
+          onAuthenticated(synced.user, synced.token);
+          onClose();
+          return;
+        } catch (err) {
+          firebaseError = err;
+        }
+      }
+
+      // 3. Try persistent local account authentication (survives logout on static/local mode)
+      const localAuth = await authenticateLocalAccount(ident, password);
+      if (localAuth.ok) {
+        onAuthenticated(localAuth.user, '');
         onClose();
         return;
       }
 
-      // Firebase Email/Password fallback (works on static GitHub Pages too)
-      if (username.includes('@')) {
-        try {
-          const cred = await signInWithEmailAndPassword(auth, username.trim(), password);
-          const idToken = await cred.user.getIdToken();
-          const synced = await syncFirebaseTokenToServer(idToken, undefined, {
-            uid: cred.user.uid,
-            email: cred.user.email,
-            displayName: cred.user.displayName,
-            photoURL: cred.user.photoURL,
-          });
-          onAuthenticated(synced.user, synced.token);
-          onClose();
-          return;
-        } catch {
-          // Continue to local/error fallback
-        }
+      if (firebaseError) {
+        setErrorMsg(formatFirebaseAuthError(firebaseError, lang));
+      } else if (!ident.includes('@') && localAuth.reason === 'not_found') {
+        setErrorMsg(
+          lang === 'es'
+            ? 'Usuario o contraseña incorrectos. Si accedes desde otro navegador o dispositivo, usa tu correo electrónico.'
+            : 'Incorrect username or password. On a different browser or device, sign in with your email address.'
+        );
+      } else {
+        setErrorMsg(
+          lang === 'es' ? 'Usuario o contraseña incorrectos.' : 'Incorrect username or password.'
+        );
       }
-
-      if (!data) {
-        const localSaved = loadStaticUser();
-        if (
-          localSaved &&
-          (localSaved.username.toLowerCase() === username.trim().toLowerCase() ||
-            localSaved.email?.toLowerCase() === username.trim().toLowerCase())
-        ) {
-          onAuthenticated(localSaved, '');
-          onClose();
-          return;
-        }
-      }
-
-      setErrorMsg(data?.error || 'Usuario o contraseña incorrectos.');
     } catch {
-      setErrorMsg('No se pudo conectar con el servidor.');
+      setErrorMsg(
+        lang === 'es' ? 'No se pudo conectar con el servidor.' : 'Could not connect to the server.'
+      );
     } finally {
       setLoading(false);
     }
@@ -238,49 +315,124 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+    const cleanUsername = username.trim();
+    const cleanEmail = email.trim();
+
+    if (!/^[a-zA-Z0-9_\-.]{3,24}$/.test(cleanUsername)) {
+      setErrorMsg(
+        lang === 'es'
+          ? 'El usuario debe tener entre 3 y 24 caracteres (letras, números, _ o -).'
+          : 'Username must be 3 to 24 characters (letters, numbers, _ or -).'
+      );
+      return;
+    }
+    if (password.length < 6) {
+      setErrorMsg(
+        lang === 'es'
+          ? 'La contraseña debe tener al menos 6 caracteres.'
+          : 'Password must be at least 6 characters.'
+      );
+      return;
+    }
+
     setLoading(true);
     try {
       let firebaseUid: string | null = null;
       let firebaseToken = '';
-      const cleanEmail = email.trim();
+
       if (cleanEmail) {
         try {
           const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
           firebaseUid = cred.user.uid;
           firebaseToken = await cred.user.getIdToken();
+          await updateProfile(cred.user, { displayName: cleanUsername }).catch(() => undefined);
           await sendEmailVerification(cred.user).catch(() => undefined);
-        } catch {
-          // If Firebase Email/Password isn't enabled in Firebase Console yet, fallback continues
+        } catch (err) {
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code || '')
+              : '';
+          if (
+            code === 'auth/email-already-in-use' ||
+            code === 'auth/weak-password' ||
+            code === 'auth/invalid-email' ||
+            code === 'auth/too-many-requests'
+          ) {
+            setErrorMsg(formatFirebaseAuthError(err, lang));
+            setLoading(false);
+            return;
+          }
+          // Continue with Express / local persistence if Email/Password isn't enabled in Firebase Console
         }
       }
 
-      const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-        body: JSON.stringify({ username, password, email: cleanEmail, firebaseUid }),
-      }).catch(() => null);
-      const data = res ? await parseJsonSafe<{ user: UserProfile; token: string; error?: string }>(res) : null;
+      if (!isStaticHosting()) {
+        const res = await fetch('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+          body: JSON.stringify({
+            username: cleanUsername,
+            password,
+            email: cleanEmail,
+            firebaseUid,
+          }),
+        }).catch(() => null);
+        const data = res
+          ? await parseJsonSafe<{ user: UserProfile; token: string; error?: string }>(res)
+          : null;
 
-      if (data) {
-        if (!res?.ok) {
-          setErrorMsg(data.error || 'Error al crear cuenta');
-        } else {
-          onAuthenticated(data.user, data.token);
+        if (data) {
+          if (!res?.ok) {
+            setErrorMsg(data.error || 'Error al crear cuenta');
+            return;
+          }
+          const createdUser: UserProfile = {
+            ...data.user,
+            firebaseUid: data.user.firebaseUid || firebaseUid,
+          };
+          await syncVerifiedUserToFirestore(createdUser).catch(() => undefined);
+          await saveLocalAccount(createdUser, password);
+          saveStaticUser(createdUser);
+          onAuthenticated(createdUser, data.token || firebaseToken);
           onClose();
+          return;
         }
-      } else {
-        // Static GitHub Pages fallback
-        const localProfile = makeFallbackProfile(
-          firebaseUid || `local_${Date.now()}`,
-          username,
-          cleanEmail || null
-        );
-        saveStaticUser(localProfile);
-        onAuthenticated(localProfile, firebaseToken);
-        onClose();
       }
+
+      // Static hosting / offline fallback (GitHub Pages without Node API)
+      if (!firebaseUid) {
+        if (findLocalAccountByIdentifier(cleanUsername)) {
+          setErrorMsg(
+            lang === 'es'
+              ? 'Ese nombre de usuario ya está registrado en este dispositivo.'
+              : 'That username is already registered on this device.'
+          );
+          return;
+        }
+        if (cleanEmail && findLocalAccountByIdentifier(cleanEmail)) {
+          setErrorMsg(
+            lang === 'es'
+              ? 'Ese correo ya está vinculado a otra cuenta en este dispositivo.'
+              : 'That email is already linked to another account on this device.'
+          );
+          return;
+        }
+      }
+
+      const localProfile = makeFallbackProfile(
+        firebaseUid || `local_${Date.now()}`,
+        cleanUsername,
+        cleanEmail || null
+      );
+      await syncVerifiedUserToFirestore(localProfile).catch(() => undefined);
+      await saveLocalAccount(localProfile, password);
+      saveStaticUser(localProfile);
+      onAuthenticated(localProfile, firebaseToken);
+      onClose();
     } catch {
-      setErrorMsg('No se pudo conectar con el servidor.');
+      setErrorMsg(
+        lang === 'es' ? 'No se pudo conectar con el servidor.' : 'Could not connect to the server.'
+      );
     } finally {
       setLoading(false);
     }
@@ -292,44 +444,68 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setInfoMsg('');
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/forgot', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-        body: JSON.stringify({ identifier, deliveryPreference: deliveryPref }),
-      }).catch(() => null);
-      const data = res
-        ? await parseJsonSafe<{
-            error?: string;
-            delivery?: 'email' | 'web_code';
-            recoveryCode?: string;
-            maskedEmail?: string;
-            username?: string;
-          }>(res)
-        : null;
+      if (!isStaticHosting()) {
+        const res = await fetch('/api/auth/forgot', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+          body: JSON.stringify({ identifier, deliveryPreference: deliveryPref }),
+        }).catch(() => null);
+        const data = res
+          ? await parseJsonSafe<{
+              error?: string;
+              delivery?: 'email' | 'web_code';
+              recoveryCode?: string;
+              maskedEmail?: string;
+              username?: string;
+            }>(res)
+          : null;
 
-      if (data) {
-        if (!res?.ok) {
-          setErrorMsg(data.error || 'No se pudo encontrar ese usuario.');
-        } else {
-          setDeliveryType(data.delivery || null);
-          setIssuedCode(data.recoveryCode || null);
-          setResetStage('confirm');
-          if (data.delivery === 'email') {
-            setInfoMsg(`${t.recoveryEmailNotice} ${data.maskedEmail || ''}`);
+        if (data) {
+          if (!res?.ok) {
+            setErrorMsg(data.error || 'No se pudo encontrar ese usuario.');
           } else {
-            setInfoMsg(`${t.recoveryWebNotice} ${data.username || ''}:`);
+            setDeliveryType(data.delivery || null);
+            setIssuedCode(data.recoveryCode || null);
+            setResetStage('confirm');
+            if (data.delivery === 'email') {
+              setInfoMsg(`${t.recoveryEmailNotice} ${data.maskedEmail || ''}`);
+            } else {
+              setInfoMsg(`${t.recoveryWebNotice} ${data.username || ''}:`);
+            }
+            return;
           }
         }
-      } else if (identifier.includes('@')) {
-        await sendPasswordResetEmail(auth, identifier.trim());
+      }
+
+      // Static hosting / Firebase fallback
+      const cached = findLocalAccountByIdentifier(identifier);
+      const targetEmail = identifier.includes('@')
+        ? identifier.trim()
+        : cached?.profile.email || '';
+
+      if (deliveryPref === 'email' && targetEmail) {
+        await sendPasswordResetEmail(auth, targetEmail);
         setDeliveryType('email');
         setResetStage('confirm');
-        setInfoMsg(`${t.recoveryEmailNotice} ${identifier.trim()}`);
-      } else {
-        setErrorMsg('Introduce tu correo electrónico para recuperar mediante Firebase.');
+        setInfoMsg(`${t.recoveryEmailNotice} ${targetEmail}`);
+        return;
       }
-    } catch {
-      setErrorMsg('Error al solicitar recuperación.');
+
+      const localReset = await createLocalPasswordResetCode(identifier);
+      if (localReset.ok) {
+        setDeliveryType('web_code');
+        setIssuedCode(localReset.code);
+        setResetStage('confirm');
+        setInfoMsg(`${t.recoveryWebNotice} ${localReset.username}:`);
+      } else {
+        setErrorMsg(
+          lang === 'es'
+            ? 'No se encontró ese usuario. Prueba con tu correo electrónico registrado.'
+            : 'User not found. Try your registered email address.'
+        );
+      }
+    } catch (err) {
+      setErrorMsg(formatFirebaseAuthError(err, lang));
     } finally {
       setLoading(false);
     }
@@ -340,16 +516,33 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setErrorMsg('');
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/reset', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-        body: JSON.stringify({ identifier, code: resetCodeInput, newPassword }),
-      }).catch(() => null);
-      const data = res ? await parseJsonSafe<{ user: UserProfile; token: string; error?: string }>(res) : null;
-      if (!data || !res?.ok) {
-        setErrorMsg(data?.error || 'Código inválido');
+      if (!isStaticHosting()) {
+        const res = await fetch('/api/auth/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+          body: JSON.stringify({ identifier, code: resetCodeInput, newPassword }),
+        }).catch(() => null);
+        const data = res
+          ? await parseJsonSafe<{ user: UserProfile; token: string; error?: string }>(res)
+          : null;
+        if (data) {
+          if (!res?.ok) {
+            setErrorMsg(data.error || 'Código inválido');
+          } else {
+            await saveLocalAccount(data.user, newPassword);
+            saveStaticUser(data.user);
+            onAuthenticated(data.user, data.token);
+            onClose();
+          }
+          return;
+        }
+      }
+
+      const localConfirmed = await confirmLocalPasswordReset(identifier, resetCodeInput, newPassword);
+      if (!localConfirmed.ok) {
+        setErrorMsg(localConfirmed.error);
       } else {
-        onAuthenticated(data.user, data.token);
+        onAuthenticated(localConfirmed.user, '');
         onClose();
       }
     } catch {

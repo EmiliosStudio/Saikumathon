@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { CheckCircle2, Coins, Flame, Lightbulb, RotateCcw, Shield, X } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import type { Lang } from '../i18n/translations.ts';
-import { parseJsonSafe, saveStaticUser } from '../utils/api.ts';
+import { isStaticHosting, parseJsonSafe, syncLocalAccountProfile } from '../utils/api.ts';
 import type { UserProfile } from './AuthModal.tsx';
 
 interface StoreModalProps {
@@ -77,20 +77,23 @@ export const StoreModal: React.FC<StoreModalProps> = ({
     setFeedback(null);
     setLoadingId(itemId);
     try {
-      const res = await fetch('/api/store/buy', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({ itemId }),
-      }).catch(() => null);
+      const res = isStaticHosting()
+        ? null
+        : await fetch('/api/store/buy', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            },
+            body: JSON.stringify({ itemId }),
+          }).catch(() => null);
       const data = res ? await parseJsonSafe<{ user: UserProfile; error?: string }>(res) : null;
       if (data) {
         if (!res?.ok) {
           setFeedback({ ok: false, text: data.error || 'Error en la compra' });
         } else {
+          syncLocalAccountProfile(data.user);
           onUpdated(data.user);
           setFeedback({ ok: true, text: t.purchasedMsg });
         }
@@ -109,7 +112,7 @@ export const StoreModal: React.FC<StoreModalProps> = ({
             hintCredits: itemId === 'hint_pack' ? user.hintCredits + 3 : user.hintCredits,
             undoTokens: itemId === 'undo_pack' ? user.undoTokens + 3 : user.undoTokens,
           };
-          saveStaticUser(nextUser);
+          syncLocalAccountProfile(nextUser);
           onUpdated(nextUser);
           setFeedback({ ok: true, text: t.purchasedMsg });
         }

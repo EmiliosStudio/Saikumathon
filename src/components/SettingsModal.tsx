@@ -1,9 +1,16 @@
 import React, { useRef, useState } from 'react';
 import { Camera, CheckCircle2, Lock, Mail, User, X } from 'lucide-react';
-import { auth, updatePassword, verifyBeforeUpdateEmail } from '../firebase.ts';
+import { auth, updatePassword, updateProfile, verifyBeforeUpdateEmail } from '../firebase.ts';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import type { Lang } from '../i18n/translations.ts';
-import { parseJsonSafe, saveStaticUser } from '../utils/api.ts';
+import {
+  findLocalAccountByIdentifier,
+  isStaticHosting,
+  parseJsonSafe,
+  saveLocalAccount,
+  saveStaticUser,
+  verifyLocalPassword,
+} from '../utils/api.ts';
 import type { UserProfile } from './AuthModal.tsx';
 
 interface SettingsModalProps {
@@ -100,38 +107,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         payload.newPassword = newPassword.trim();
       }
 
-      const res = await fetch('/api/user/settings', {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify(payload),
-      }).catch(() => null);
-      const data = res ? await parseJsonSafe<{ user: UserProfile; error?: string }>(res) : null;
+      let updatedUser: UserProfile | null = null;
+      if (!isStaticHosting()) {
+        const res = await fetch('/api/user/settings', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify(payload),
+        }).catch(() => null);
+        const data = res ? await parseJsonSafe<{ user: UserProfile; error?: string }>(res) : null;
 
-      if (data) {
-        if (!res?.ok) {
-          setErrorMsg(data.error || 'Error al guardar cambios.');
-          setSaving(false);
-          return;
+        if (data) {
+          if (!res?.ok) {
+            setErrorMsg(data.error || 'Error al guardar cambios.');
+            setSaving(false);
+            return;
+          }
+          updatedUser = data.user;
         }
-        onUpdated(data.user);
-      } else {
-        // Static hosting fallback (GitHub Pages without Node backend)
-        const nextUser: UserProfile = {
+      }
+
+      if (!updatedUser) {
+        // Static hosting / offline fallback (GitHub Pages without Node backend)
+        if (newPassword.trim() && !user.firebaseUid) {
+          const existingLocal = findLocalAccountByIdentifier(user.id);
+          if (existingLocal?.passwordHash) {
+            const ok = await verifyLocalPassword(currentPassword, existingLocal.passwordHash);
+            if (!ok) {
+              setErrorMsg(
+                lang === 'es'
+                  ? 'La contraseña actual no es correcta.'
+                  : 'Current password is incorrect.'
+              );
+              setSaving(false);
+              return;
+            }
+          }
+        }
+        updatedUser = {
           ...user,
           username: username.trim() || user.username,
           email: email.trim() || null,
           avatarUrl,
         };
-        saveStaticUser(nextUser);
-        onUpdated(nextUser);
       }
 
-      // Sync email/password changes to Firebase Auth if signed into Firebase
+      await saveLocalAccount(updatedUser, newPassword.trim() || undefined);
+      saveStaticUser(updatedUser);
+      onUpdated(updatedUser);
+
+      // Sync username/email/password changes to Firebase Auth if signed into Firebase
       if (auth.currentUser) {
+        if (updatedUser.username !== auth.currentUser.displayName) {
+          await updateProfile(auth.currentUser, { displayName: updatedUser.username }).catch(
+            () => undefined
+          );
+        }
         if (newPassword.trim()) {
           await updatePassword(auth.currentUser, newPassword.trim()).catch(() => undefined);
         }

@@ -107,7 +107,8 @@ function clearSessionCookie(req: express.Request, res: express.Response): void {
 function hasValidSameOrigin(req: express.Request): boolean {
   const origin = req.headers.origin;
   if (!origin) return true;
-  const host = (req.headers['x-forwarded-host'] || req.headers.host || '') as string;
+  const rawHost = (req.headers['x-forwarded-host'] || req.headers.host || '') as string;
+  const host = rawHost.split(',')[0].trim();
   try {
     const parsed = new URL(origin);
     return parsed.host === host;
@@ -179,7 +180,7 @@ app.post('/api/auth/register', (req, res) => {
     res.status(403).json({ error: 'Origen no permitido' });
     return;
   }
-  const { username, password, email } = req.body ?? {};
+  const { username, password, email, firebaseUid } = req.body ?? {};
   if (typeof username !== 'string' || typeof password !== 'string') {
     res.status(400).json({ error: 'Usuario y contraseña obligatorios' });
     return;
@@ -210,7 +211,9 @@ app.post('/api/auth/register', (req, res) => {
     return;
   }
 
-  const created = createUser(cleanUser, password, cleanEmail);
+  const cleanFirebaseUid =
+    typeof firebaseUid === 'string' && firebaseUid.trim() ? firebaseUid.trim() : null;
+  const created = createUser(cleanUser, password, cleanEmail, cleanFirebaseUid);
   const { token } = createSession(created.id);
   setSessionCookie(req, res, token);
   res.status(201).json({ user: toPublicProfile(created), token });
@@ -255,11 +258,16 @@ app.post('/api/auth/firebase-sync', async (req, res) => {
   }
 
   try {
+    const refererHeader = req.headers.referer || req.headers.origin;
+    const lookupHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (typeof refererHeader === 'string' && refererHeader) {
+      lookupHeaders.Referer = refererHeader;
+    }
     const lookupRes = await fetch(
       `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseWebApiKey)}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: lookupHeaders,
         body: JSON.stringify({ idToken }),
       }
     );

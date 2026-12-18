@@ -8,7 +8,7 @@ import fs from 'node:fs';
 export const DIRTY_DOZEN_CASES = [
   { id: 1, name: 'Identity Spoofing on /users/{victim_uid}', targetPath: '/users/victim_uid', expected: 'PERMISSION_DENIED' },
   { id: 2, name: 'Shadow field { isAdmin: true } on /users/{uid}', targetPath: '/users/attacker_uid', expected: 'PERMISSION_DENIED' },
-  { id: 3, name: 'Unverified email write (email_verified: false)', targetPath: '/users/attacker_uid', expected: 'PERMISSION_DENIED' },
+  { id: 3, name: 'Anonymous auth write (sign_in_provider: anonymous)', targetPath: '/users/attacker_uid', expected: 'PERMISSION_DENIED' },
   { id: 4, name: 'Forged client timestamp != request.time', targetPath: '/users/attacker_uid', expected: 'PERMISSION_DENIED' },
   { id: 5, name: 'Cross-user PII get on /users/victim_uid', targetPath: '/users/victim_uid', expected: 'PERMISSION_DENIED' },
   { id: 6, name: 'Collection scraping list on /users', targetPath: '/users', expected: 'PERMISSION_DENIED' },
@@ -22,7 +22,7 @@ export const DIRTY_DOZEN_CASES = [
 
 export function verifyRulesSourceInvariants(rulesText: string): void {
   assert.match(rulesText, /rules_version\s*=\s*'2'/);
-  assert.match(rulesText, /email_verified\s*==\s*true/);
+  assert.match(rulesText, /sign_in_provider\s*!=\s*'anonymous'/);
   assert.match(rulesText, /function\s+isValidUserProfile/);
   assert.match(rulesText, /function\s+isValidLessonProgress/);
   assert.match(rulesText, /function\s+isValidUsernameLookup/);
