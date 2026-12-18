@@ -115,6 +115,11 @@ export const TRANSLATIONS = {
         'No se ha encontrado otro jugador conectado en la cola. Puedes seguir esperando o echar una partida ahora mismo contra uno de nuestros 5 niveles de bot.',
       playBotInstead: 'Elegir un Bot de 5 niveles',
       keepWaiting: 'Seguir esperando en cola',
+      onlineAuthNeededTitle: 'Conéctate para jugar online entre ordenadores',
+      onlineAuthNeededDesc:
+        'Inicia sesión con Google (Firebase) para ver jugadores conectados en tiempo real y emparejarte desde cualquier PC.',
+      onlineConnectGoogleBtn: 'Conectar con Google (Firebase)',
+      levelPrefix: 'Nivel',
       sinTiempo: 'Jugar sin tiempo',
       conTiempo: 'Jugar con tiempo',
       tiempoPersonalizado: 'Tiempo personalizado:',
@@ -330,6 +335,11 @@ export const TRANSLATIONS = {
         'No other player is currently waiting in the queue. You can keep waiting or start a match right away against any of our 5 bot levels.',
       playBotInstead: 'Choose a 5-level Bot',
       keepWaiting: 'Keep waiting in queue',
+      onlineAuthNeededTitle: 'Sign in to play online across devices',
+      onlineAuthNeededDesc:
+        'Sign in with Google (Firebase) to see players online in real time and match from any PC.',
+      onlineConnectGoogleBtn: 'Connect with Google (Firebase)',
+      levelPrefix: 'Level',
       sinTiempo: 'Play without time',
       conTiempo: 'Play with time',
       tiempoPersonalizado: 'Custom time:',

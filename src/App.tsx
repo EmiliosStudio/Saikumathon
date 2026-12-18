@@ -35,7 +35,11 @@ import {
   auth,
   fetchLeaderboardFromFirestore,
   signOut as firebaseSignOut,
+  googleProvider,
   loadUserProfileFromFirestore,
+  onAuthStateChanged,
+  signInWithPopup,
+  startFirestorePresence,
   syncLessonToFirestore,
   syncVerifiedUserToFirestore,
 } from './firebase.ts';
@@ -89,6 +93,10 @@ export default function App() {
   >([]);
   const [onlineCount, setOnlineCount] = useState(1);
   const [queueCount, setQueueCount] = useState(0);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [firebaseVerified, setFirebaseVerified] = useState<boolean>(
+    () => Boolean(auth.currentUser && auth.currentUser.emailVerified)
+  );
   const [wsEvent, setWsEvent] = useState<Record<string, unknown> | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -168,10 +176,28 @@ export default function App() {
     refreshProfile();
   }, []);
 
+  // Track Firebase Auth readiness for real-time Firestore multiplayer on static hosting
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      const verified = Boolean(fbUser && fbUser.emailVerified);
+      setFirebaseVerified(verified);
+      if (verified && fbUser) {
+        const cloud = await loadUserProfileFromFirestore(fbUser.uid).catch(() => null);
+        if (cloud) {
+          setUser((prev) => prev || cloud);
+          saveStaticUser(cloud);
+        }
+        fetchLeaderboard();
+      }
+    });
+    return () => unsub();
+  }, [fetchLeaderboard]);
+
   // Connect real WebSocket to /ws (disabled on static-only hosts like github.io)
   useEffect(() => {
     if (typeof window === 'undefined' || isStaticHosting()) {
-      setOnlineCount(0);
+      setWsConnected(false);
+      if (!firebaseVerified) setOnlineCount(0);
       return;
     }
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -187,6 +213,7 @@ export default function App() {
 
       ws.onopen = () => {
         openedOnce = true;
+        setWsConnected(true);
         if (authToken) {
           ws.send(JSON.stringify({ type: 'auth_sync', token: authToken }));
         }
@@ -204,9 +231,10 @@ export default function App() {
       };
 
       ws.onclose = () => {
+        setWsConnected(false);
         if (!closed && openedOnce) {
           reconnectTimer = setTimeout(connect, 2500);
-        } else if (!openedOnce) {
+        } else if (!openedOnce && !firebaseVerified) {
           setOnlineCount(0);
         }
       };
@@ -218,7 +246,28 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       wsRef.current?.close();
     };
-  }, [authToken]);
+  }, [authToken, firebaseVerified]);
+
+  // Real-time Firestore Presence when WS is not connected (GitHub Pages / Cross-PC)
+  useEffect(() => {
+    if (wsConnected || !firebaseVerified) {
+      if (!wsConnected && !firebaseVerified) {
+        setOnlineCount(0);
+        setQueueCount(0);
+      }
+      return;
+    }
+    const activeName =
+      user?.username ||
+      auth.currentUser?.displayName ||
+      auth.currentUser?.email?.split('@')[0] ||
+      'Player';
+    const stop = startFirestorePresence(activeName, user?.elo ?? 1200, (online, inQueue) => {
+      setOnlineCount(online);
+      setQueueCount(inQueue);
+    });
+    return () => stop();
+  }, [wsConnected, firebaseVerified, user?.username, user?.elo]);
 
   const handleAuthenticated = (nextUser: UserProfile, token: string) => {
     setUser(nextUser);
@@ -441,6 +490,74 @@ export default function App() {
     }
   };
 
+  const handleRecordOnlineMatch = async (outcome: 'win' | 'loss' | 'draw') => {
+    if (!user) return;
+    const nextUser: UserProfile = {
+      ...user,
+      wins: outcome === 'win' ? user.wins + 1 : user.wins,
+      losses: outcome === 'loss' ? user.losses + 1 : user.losses,
+      draws: outcome === 'draw' ? user.draws + 1 : user.draws,
+      xp: user.xp + (outcome === 'win' ? 50 : outcome === 'draw' ? 25 : 15),
+      coins: user.coins + (outcome === 'win' ? 45 : outcome === 'draw' ? 20 : 10),
+    };
+    setUser(nextUser);
+    saveStaticUser(nextUser);
+    await syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
+    fetchLeaderboard();
+  };
+
+  const handleQuickGoogleSignIn = async () => {
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const idToken = await cred.user.getIdToken();
+      if (!isStaticHosting()) {
+        const res = await fetch('/api/auth/firebase-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+          body: JSON.stringify({ idToken }),
+        }).catch(() => null);
+        const data = res ? await parseJsonSafe<{ user?: UserProfile; token?: string }>(res) : null;
+        if (res?.ok && data?.user) {
+          handleAuthenticated(data.user, data.token || idToken);
+          return;
+        }
+      }
+      const cloud = await loadUserProfileFromFirestore(cred.user.uid);
+      const cleanName = (
+        cred.user.displayName ||
+        cred.user.email?.split('@')[0] ||
+        'Player'
+      )
+        .trim()
+        .replace(/[^a-zA-Z0-9_.\-]/g, '_')
+        .slice(0, 20);
+      const profile: UserProfile = cloud || {
+        id: cred.user.uid,
+        username: cleanName.length >= 3 ? cleanName : `Player_${cred.user.uid.slice(0, 6)}`,
+        email: cred.user.email,
+        avatarUrl: cred.user.photoURL || './assets/blanca-perro.png',
+        elo: 1200,
+        coins: 100,
+        xp: 0,
+        streak: 0,
+        previousStreak: 0,
+        streakFreezes: 0,
+        hintCredits: 2,
+        undoTokens: 1,
+        lastDailyDate: null,
+        wins: 0,
+        losses: 0,
+        draws: 0,
+        completedLessons: [],
+        completedChallenges: [],
+        firebaseUid: cred.user.uid,
+      };
+      handleAuthenticated(profile, idToken);
+    } catch {
+      setAuthModalMode('login');
+    }
+  };
+
   const handleUseHint = async (): Promise<boolean> => {
     if (!user) return false;
     try {
@@ -597,14 +714,15 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Clean Top Header with User Avatar Dropdown */}
-        <header className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-white/10 bg-[#161410]">
+        <header className="flex items-center justify-between gap-4 px-5 py-2.5 border-b border-white/10 bg-[#161410]">
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={() => setSection('home')}
-              className="lg:hidden font-emilio text-2xl text-[#f5f2eb] whitespace-nowrap shrink-0"
+              className="lg:hidden inline-flex items-center gap-2 font-emilio text-2xl text-[#f5f2eb] whitespace-nowrap shrink-0"
             >
-              {t.brand}
+              <img src="./logo.png" alt="Saikumathon" className="w-7 h-7 object-contain rounded" />
+              <span>{t.brand}</span>
             </button>
             <span className="hidden lg:inline text-sm text-neutral-400 whitespace-nowrap">
               {navItems.find((n) => n.id === section)?.label}
@@ -651,7 +769,7 @@ export default function App() {
                       <div className="px-4 py-2.5 border-b border-white/10">
                         <p className="text-sm font-bold text-[#f5f2eb] truncate">{user.username}</p>
                         <p className="text-xs font-mono-num text-neutral-400">
-                          Elo {user.elo} · {user.coins} SaikuCoins
+                          {user.wins} {t.hub.winsCol} · {user.coins} SaikuCoins
                         </p>
                       </div>
 
@@ -774,7 +892,7 @@ export default function App() {
         </nav>
 
         {/* Active View */}
-        <main className="flex-1 p-4 sm:p-8 overflow-y-auto">
+        <main className="flex-1 p-3 sm:p-5 lg:py-4 lg:px-6 overflow-y-auto">
           {section === 'home' && (
             <HubHomeView
               lang={lang}
@@ -797,7 +915,17 @@ export default function App() {
               queueCount={queueCount}
               wsRef={wsRef}
               wsEvent={wsEvent}
+              firebaseVerified={firebaseVerified}
+              playerName={
+                user?.username ||
+                auth.currentUser?.displayName ||
+                auth.currentUser?.email?.split('@')[0] ||
+                'Player'
+              }
+              playerElo={user?.elo ?? 1200}
+              onQuickGoogleSignIn={handleQuickGoogleSignIn}
               onRecordBotMatch={handleRecordBotMatch}
+              onRecordOnlineMatch={handleRecordOnlineMatch}
               onRefreshProfile={refreshProfile}
               onUseHint={handleUseHint}
               hintCredits={user?.hintCredits ?? 0}

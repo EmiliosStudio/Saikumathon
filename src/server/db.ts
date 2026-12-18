@@ -509,7 +509,7 @@ export function getLeaderboard(limitCount = 10): Array<{
 }> {
   return db
     .prepare(
-      'SELECT username, avatar_url as avatarUrl, elo, wins, xp FROM users ORDER BY elo DESC, wins DESC LIMIT ?'
+      'SELECT username, avatar_url as avatarUrl, elo, wins, xp FROM users ORDER BY wins DESC, xp DESC LIMIT ?'
     )
     .all(limitCount) as Array<{
     username: string;

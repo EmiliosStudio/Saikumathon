@@ -86,6 +86,115 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "username", "avatarUrl", "elo", "wins", "xp", "updatedAt"]
+    },
+    "OnlinePresence": {
+      "title": "OnlinePresence",
+      "description": "Heartbeat document representing an active browser session connected for real-time online matchmaking.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-.]+$" },
+        "elo": { "type": "integer" },
+        "lastSeen": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "uid", "username", "elo", "lastSeen"]
+    },
+    "OnlineQueueEntry": {
+      "title": "OnlineQueueEntry",
+      "description": "Waiting player slot in real-time matchmaking queue, atomically transitioned to matched when paired.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-.]+$" },
+        "elo": { "type": "integer" },
+        "timed": { "type": "boolean" },
+        "timeSeconds": { "type": "integer" },
+        "incrementSecs": { "type": "integer" },
+        "status": { "type": "string", "enum": ["waiting", "matched"] },
+        "matchId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionId",
+        "uid",
+        "username",
+        "elo",
+        "timed",
+        "timeSeconds",
+        "incrementSecs",
+        "status",
+        "matchId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OnlineMatch": {
+      "title": "OnlineMatch",
+      "description": "Live multiplayer Saikumathon match metadata and clock/status state between two participants.",
+      "type": "object",
+      "properties": {
+        "matchId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "blancaUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "negraUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "blancaSessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "negraSessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "blancaName": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "negraName": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "blancaElo": { "type": "integer" },
+        "negraElo": { "type": "integer" },
+        "timed": { "type": "boolean" },
+        "timeSeconds": { "type": "integer" },
+        "incrementSecs": { "type": "integer" },
+        "blancaRemaining": { "type": "integer" },
+        "negraRemaining": { "type": "integer" },
+        "turn": { "type": "string", "enum": ["blanca", "negra"] },
+        "moveCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["playing", "checkmate", "stalemate", "timeout", "resign", "draw"] },
+        "winnerColor": { "type": "string", "enum": ["", "blanca", "negra"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "matchId",
+        "blancaUid",
+        "negraUid",
+        "blancaSessionId",
+        "negraSessionId",
+        "blancaName",
+        "negraName",
+        "blancaElo",
+        "negraElo",
+        "timed",
+        "timeSeconds",
+        "incrementSecs",
+        "blancaRemaining",
+        "negraRemaining",
+        "turn",
+        "moveCount",
+        "status",
+        "winnerColor",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OnlineMove": {
+      "title": "OnlineMove",
+      "description": "Immutable move record in /online_matches/{matchId}/moves/{moveIndex} subcollection.",
+      "type": "object",
+      "properties": {
+        "moveIndex": { "type": "integer" },
+        "playerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "color": { "type": "string", "enum": ["blanca", "negra"] },
+        "fromRow": { "type": "integer" },
+        "fromCol": { "type": "integer" },
+        "toRow": { "type": "integer" },
+        "toCol": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["moveIndex", "playerUid", "color", "fromRow", "fromCol", "toRow", "toCol", "createdAt"]
     }
   },
   "firestore": {
@@ -104,6 +213,22 @@
     "/leaderboard/{userId}": {
       "schema": { "$ref": "#/entities/LeaderboardEntry" },
       "description": "Public non-PII leaderboard entries ordered by elo."
+    },
+    "/online_presence/{sessionId}": {
+      "schema": { "$ref": "#/entities/OnlinePresence" },
+      "description": "Active browser session heartbeats for real-time online player count."
+    },
+    "/online_queue/{sessionId}": {
+      "schema": { "$ref": "#/entities/OnlineQueueEntry" },
+      "description": "Real-time matchmaking queue slots claimed atomically into /online_matches."
+    },
+    "/online_matches/{matchId}": {
+      "schema": { "$ref": "#/entities/OnlineMatch" },
+      "description": "Active multiplayer match state gated to blancaUid and negraUid."
+    },
+    "/online_matches/{matchId}/moves/{moveIndex}": {
+      "schema": { "$ref": "#/entities/OnlineMove" },
+      "description": "Append-only move history subcollection for deterministic 10x10 board replay."
     }
   }
 }

@@ -44,6 +44,10 @@ service cloud.firestore {
       return arr is list && arr.size() <= 50 && (arr.size() == 0 || arr[0] is string);
     }
 
+    function isMatchParticipant(matchData) {
+      return isVerifiedUser() && (matchData.blancaUid == request.auth.uid || matchData.negraUid == request.auth.uid);
+    }
+
     // --- Entity Validation Blueprints ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll([
@@ -139,6 +143,155 @@ service cloud.firestore {
         data.wins is int && data.wins >= 0 && data.wins <= 1000000 &&
         data.xp is int && data.xp >= 0 && data.xp <= 10000000 &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidOnlinePresence(data, sessionId) {
+      return data.keys().hasAll(['sessionId', 'uid', 'username', 'elo', 'lastSeen']) &&
+        data.keys().hasOnly(['sessionId', 'uid', 'username', 'elo', 'lastSeen']) &&
+        isValidId(data.sessionId) && data.sessionId == sessionId &&
+        isValidId(data.uid) &&
+        isValidUsernameStr(data.username) &&
+        data.elo is int && data.elo >= 100 && data.elo <= 5000 &&
+        data.lastSeen is timestamp;
+    }
+
+    function isValidOnlineQueueEntry(data, sessionId) {
+      return data.keys().hasAll([
+          'sessionId',
+          'uid',
+          'username',
+          'elo',
+          'timed',
+          'timeSeconds',
+          'incrementSecs',
+          'status',
+          'matchId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionId',
+          'uid',
+          'username',
+          'elo',
+          'timed',
+          'timeSeconds',
+          'incrementSecs',
+          'status',
+          'matchId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.sessionId) && data.sessionId == sessionId &&
+        isValidId(data.uid) &&
+        isValidUsernameStr(data.username) &&
+        data.elo is int && data.elo >= 100 && data.elo <= 5000 &&
+        data.timed is bool &&
+        data.timeSeconds is int && data.timeSeconds >= 0 && data.timeSeconds <= 7200 &&
+        data.incrementSecs is int && data.incrementSecs >= 0 && data.incrementSecs <= 30 &&
+        data.status in ['waiting', 'matched'] &&
+        data.matchId is string && data.matchId.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOnlineMatch(data, matchId) {
+      return data.keys().hasAll([
+          'matchId',
+          'blancaUid',
+          'negraUid',
+          'blancaSessionId',
+          'negraSessionId',
+          'blancaName',
+          'negraName',
+          'blancaElo',
+          'negraElo',
+          'timed',
+          'timeSeconds',
+          'incrementSecs',
+          'blancaRemaining',
+          'negraRemaining',
+          'turn',
+          'moveCount',
+          'status',
+          'winnerColor',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'matchId',
+          'blancaUid',
+          'negraUid',
+          'blancaSessionId',
+          'negraSessionId',
+          'blancaName',
+          'negraName',
+          'blancaElo',
+          'negraElo',
+          'timed',
+          'timeSeconds',
+          'incrementSecs',
+          'blancaRemaining',
+          'negraRemaining',
+          'turn',
+          'moveCount',
+          'status',
+          'winnerColor',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.matchId) && data.matchId == matchId &&
+        isValidId(data.blancaUid) &&
+        isValidId(data.negraUid) &&
+        isValidId(data.blancaSessionId) &&
+        isValidId(data.negraSessionId) &&
+        isValidUsernameStr(data.blancaName) &&
+        isValidUsernameStr(data.negraName) &&
+        data.blancaElo is int && data.blancaElo >= 100 && data.blancaElo <= 5000 &&
+        data.negraElo is int && data.negraElo >= 100 && data.negraElo <= 5000 &&
+        data.timed is bool &&
+        data.timeSeconds is int && data.timeSeconds >= 0 && data.timeSeconds <= 7200 &&
+        data.incrementSecs is int && data.incrementSecs >= 0 && data.incrementSecs <= 30 &&
+        data.blancaRemaining is int && data.blancaRemaining >= 0 && data.blancaRemaining <= 7200 &&
+        data.negraRemaining is int && data.negraRemaining >= 0 && data.negraRemaining <= 7200 &&
+        data.turn in ['blanca', 'negra'] &&
+        data.moveCount is int && data.moveCount >= 0 && data.moveCount <= 1000 &&
+        data.status in ['playing', 'checkmate', 'stalemate', 'timeout', 'resign', 'draw'] &&
+        data.winnerColor in ['', 'blanca', 'negra'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOnlineMove(data, moveIndex) {
+      return data.keys().hasAll([
+          'moveIndex',
+          'playerUid',
+          'color',
+          'fromRow',
+          'fromCol',
+          'toRow',
+          'toCol',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'moveIndex',
+          'playerUid',
+          'color',
+          'fromRow',
+          'fromCol',
+          'toRow',
+          'toCol',
+          'createdAt'
+        ]) &&
+        data.moveIndex is int && data.moveIndex >= 0 && data.moveIndex <= 999 &&
+        string(data.moveIndex) == moveIndex &&
+        isValidId(data.playerUid) && data.playerUid == request.auth.uid &&
+        data.color in ['blanca', 'negra'] &&
+        data.fromRow is int && data.fromRow >= 0 && data.fromRow <= 9 &&
+        data.fromCol is int && data.fromCol >= 0 && data.fromCol <= 9 &&
+        data.toRow is int && data.toRow >= 0 && data.toRow <= 9 &&
+        data.toCol is int && data.toCol >= 0 && data.toCol <= 9 &&
+        data.createdAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -244,6 +397,163 @@ service cloud.firestore {
           'updatedAt'
         ]);
       allow delete: if false;
+    }
+
+    // Online Presence Heartbeats (no PII)
+    match /online_presence/{sessionId} {
+      allow get: if isValidId(sessionId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.uid is string && resource.data.lastSeen is timestamp;
+      allow create: if isValidId(sessionId) &&
+        isVerifiedUser() &&
+        isValidOnlinePresence(incoming(), sessionId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().lastSeen == request.time;
+      allow update: if isValidId(sessionId) &&
+        isVerifiedUser() &&
+        isValidOnlinePresence(incoming(), sessionId) &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().lastSeen == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['username', 'elo', 'lastSeen']);
+      allow delete: if isValidId(sessionId) &&
+        isVerifiedUser() &&
+        existing().uid == request.auth.uid;
+    }
+
+    // Online Matchmaking Queue (no PII; atomic match claim with existsAfter)
+    match /online_queue/{sessionId} {
+      allow get: if isValidId(sessionId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.status in ['waiting', 'matched'] && resource.data.uid is string;
+      allow create: if isValidId(sessionId) &&
+        isVerifiedUser() &&
+        isValidOnlineQueueEntry(incoming(), sessionId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'waiting' &&
+        incoming().matchId == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(sessionId) &&
+        isVerifiedUser() &&
+        isValidOnlineQueueEntry(incoming(), sessionId) &&
+        existing().status == 'waiting' &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().uid == request.auth.uid &&
+            incoming().status == 'waiting' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'timed',
+              'timeSeconds',
+              'incrementSecs',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().status == 'matched' &&
+            isValidId(incoming().matchId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'matchId',
+              'updatedAt'
+            ]) &&
+            existsAfter(/databases/$(database)/documents/online_matches/$(incoming().matchId))
+          )
+        );
+      allow delete: if isValidId(sessionId) &&
+        isVerifiedUser() &&
+        existing().uid == request.auth.uid;
+    }
+
+    // Live Online Matches (participant-only access, terminal state locking)
+    match /online_matches/{matchId} {
+      allow get: if isValidId(matchId) && isMatchParticipant(existing());
+      allow list: if false;
+      allow create: if isValidId(matchId) &&
+        isVerifiedUser() &&
+        isValidOnlineMatch(incoming(), matchId) &&
+        (incoming().blancaUid == request.auth.uid || incoming().negraUid == request.auth.uid) &&
+        incoming().status == 'playing' &&
+        incoming().winnerColor == '' &&
+        incoming().moveCount == 0 &&
+        incoming().turn == 'blanca' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(matchId) &&
+        isVerifiedUser() &&
+        isValidOnlineMatch(incoming(), matchId) &&
+        isMatchParticipant(existing()) &&
+        existing().status == 'playing' &&
+        incoming().matchId == existing().matchId &&
+        incoming().blancaUid == existing().blancaUid &&
+        incoming().negraUid == existing().negraUid &&
+        incoming().blancaSessionId == existing().blancaSessionId &&
+        incoming().negraSessionId == existing().negraSessionId &&
+        incoming().blancaName == existing().blancaName &&
+        incoming().negraName == existing().negraName &&
+        incoming().blancaElo == existing().blancaElo &&
+        incoming().negraElo == existing().negraElo &&
+        incoming().timed == existing().timed &&
+        incoming().timeSeconds == existing().timeSeconds &&
+        incoming().incrementSecs == existing().incrementSecs &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().moveCount == existing().moveCount + 1 &&
+            incoming().turn != existing().turn &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'turn',
+              'moveCount',
+              'blancaRemaining',
+              'negraRemaining',
+              'status',
+              'winnerColor',
+              'updatedAt'
+            ]) &&
+            existsAfter(/databases/$(database)/documents/online_matches/$(matchId)/moves/$(string(existing().moveCount)))
+          ) ||
+          (
+            incoming().status in ['resign', 'timeout', 'draw'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'winnerColor',
+              'blancaRemaining',
+              'negraRemaining',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+
+      // Immutable Move History Subcollection (Master Gate + Atomic Parent Sync)
+      match /moves/{moveIndex} {
+        allow get: if isValidId(matchId) &&
+          isValidId(moveIndex) &&
+          isMatchParticipant(get(/databases/$(database)/documents/online_matches/$(matchId)).data);
+        allow list: if isVerifiedUser() &&
+          resource.data.color in ['blanca', 'negra'] &&
+          isMatchParticipant(get(/databases/$(database)/documents/online_matches/$(matchId)).data);
+        allow create: if isValidId(matchId) &&
+          isValidId(moveIndex) &&
+          isVerifiedUser() &&
+          isValidOnlineMove(incoming(), moveIndex) &&
+          incoming().createdAt == request.time &&
+          isMatchParticipant(get(/databases/$(database)/documents/online_matches/$(matchId)).data) &&
+          get(/databases/$(database)/documents/online_matches/$(matchId)).data.status == 'playing' &&
+          get(/databases/$(database)/documents/online_matches/$(matchId)).data.turn == incoming().color &&
+          get(/databases/$(database)/documents/online_matches/$(matchId)).data.moveCount == incoming().moveIndex &&
+          (
+            (incoming().color == 'blanca' && get(/databases/$(database)/documents/online_matches/$(matchId)).data.blancaUid == request.auth.uid) ||
+            (incoming().color == 'negra' && get(/databases/$(database)/documents/online_matches/$(matchId)).data.negraUid == request.auth.uid)
+          ) &&
+          getAfter(/databases/$(database)/documents/online_matches/$(matchId)).data.moveCount == incoming().moveIndex + 1;
+        allow update: if false;
+        allow delete: if false;
+      }
     }
   }
 }

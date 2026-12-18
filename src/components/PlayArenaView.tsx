@@ -25,6 +25,12 @@ import {
   undoLastMove,
 } from '../engine/saikumathon.ts';
 import type { GameState, PieceColor } from '../engine/saikumathon.ts';
+import {
+  enterFirestoreMatchmaking,
+  finishFirestoreMatch,
+  submitFirestoreMove,
+  subscribeFirestoreMatch,
+} from '../firebase.ts';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import type { Lang } from '../i18n/translations.ts';
 import { playGameSound } from '../utils/sounds.ts';
@@ -41,7 +47,12 @@ interface PlayArenaViewProps {
   queueCount: number;
   wsRef: React.MutableRefObject<WebSocket | null>;
   wsEvent: Record<string, unknown> | null;
+  firebaseVerified?: boolean;
+  playerName?: string;
+  playerElo?: number;
+  onQuickGoogleSignIn?: () => Promise<void>;
   onRecordBotMatch: (outcome: 'win' | 'loss' | 'draw', botLevel: BotLevel) => Promise<void>;
+  onRecordOnlineMatch?: (outcome: 'win' | 'loss' | 'draw') => Promise<void>;
   onRefreshProfile: () => Promise<void>;
   onUseHint?: () => Promise<boolean>;
   hintCredits?: number;
@@ -73,7 +84,12 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
   queueCount,
   wsRef,
   wsEvent,
+  firebaseVerified = false,
+  playerName = 'Player',
+  playerElo = 1200,
+  onQuickGoogleSignIn,
   onRecordBotMatch,
+  onRecordOnlineMatch,
   onRefreshProfile,
   onUseHint,
   hintCredits = 0,
@@ -95,12 +111,15 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
   const [onlinePhase, setOnlinePhase] = useState<'idle' | 'searching' | 'no_players' | 'playing'>(
     'idle'
   );
+  const [onlineTransport, setOnlineTransport] = useState<'ws' | 'firestore'>('ws');
   const [onlineRoomId, setOnlineRoomId] = useState<string | null>(null);
+  const [onlineSessionId, setOnlineSessionId] = useState<string>('');
   const [onlineMyColor, setOnlineMyColor] = useState<PieceColor>('blanca');
   const [onlinePlayers, setOnlinePlayers] = useState<{
     blanca: { name: string; elo: number };
     negra: { name: string; elo: number };
   } | null>(null);
+  const [connectingGoogle, setConnectingGoogle] = useState(false);
 
   // Active match state (Local, Bot, or Online)
   const [activeType, setActiveType] = useState<'none' | 'local' | 'bot' | 'online'>('none');
@@ -132,7 +151,17 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
   const [editError, setEditError] = useState('');
 
   const botRecordedRef = useRef(false);
+  const onlineRecordedRef = useRef(false);
+  const prevOnlineMoveCountRef = useRef(0);
+  const cancelFirestoreQueueRef = useRef<(() => Promise<void>) | null>(null);
   const autoStartedRef = useRef(false);
+
+  // Clean up Firestore matchmaking queue on unmount
+  useEffect(() => {
+    return () => {
+      cancelFirestoreQueueRef.current?.().catch(() => undefined);
+    };
+  }, []);
 
   // Support ?autostart=1 directly into Bots match
   useEffect(() => {
@@ -161,6 +190,7 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
         blanca: { name: string; elo: number };
         negra: { name: string; elo: number };
       };
+      setOnlineTransport('ws');
       setOnlineRoomId(roomId);
       setOnlineMyColor(myColor);
       setOnlinePlayers(players);
@@ -210,6 +240,98 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
       playGameSound('error');
     }
   }, [wsEvent]);
+
+  // Subscribe to real-time Firestore online match updates (Cross-PC on GitHub Pages)
+  useEffect(() => {
+    if (
+      activeType !== 'online' ||
+      onlineTransport !== 'firestore' ||
+      !onlineRoomId ||
+      !onlineSessionId
+    ) {
+      return;
+    }
+
+    const unsub = subscribeFirestoreMatch(onlineRoomId, onlineSessionId, (snap) => {
+      setOnlineMyColor(snap.myColor);
+      setOnlinePlayers({
+        blanca: { name: snap.players.blanca.name, elo: snap.players.blanca.elo },
+        negra: { name: snap.players.negra.name, elo: snap.players.negra.elo },
+      });
+      setGameState(snap.state);
+      setTimers(snap.timers);
+      setActiveTimed(snap.timed);
+      setActiveIncrement(snap.incrementSecs);
+
+      if (snap.moveCount > prevOnlineMoveCountRef.current) {
+        prevOnlineMoveCountRef.current = snap.moveCount;
+        if (snap.lastEvent === 'check') playGameSound('jaque');
+        else if (snap.lastEvent === 'capture') playGameSound('captura');
+        else if (snap.lastEvent === 'move') playGameSound('mover');
+      }
+
+      if (snap.status !== 'playing') {
+        playGameSound('fin');
+        const winnerText =
+          snap.winnerColor === 'blanca'
+            ? t.winnerWhite
+            : snap.winnerColor === 'negra'
+              ? t.winnerBlack
+              : '';
+        if (snap.status === 'checkmate') setGameOverMsg(t.gameoverMate(winnerText));
+        else if (snap.status === 'timeout') setGameOverMsg(t.gameoverTimeout(winnerText));
+        else if (snap.status === 'resign') setGameOverMsg(t.gameoverResign(winnerText));
+        else setGameOverMsg(t.gameoverDraw);
+
+        if (!onlineRecordedRef.current && onRecordOnlineMatch) {
+          onlineRecordedRef.current = true;
+          const outcome = !snap.winnerColor
+            ? 'draw'
+            : snap.winnerColor === snap.myColor
+              ? 'win'
+              : 'loss';
+          onRecordOnlineMatch(outcome);
+        }
+      }
+    });
+
+    return () => unsub();
+  }, [activeType, onlineTransport, onlineRoomId, onlineSessionId]);
+
+  // Local countdown display & timeout enforcement for timed Firestore online matches
+  useEffect(() => {
+    if (
+      activeType !== 'online' ||
+      onlineTransport !== 'firestore' ||
+      !activeTimed ||
+      gameState.status !== 'playing' ||
+      gameOverMsg ||
+      !onlineRoomId
+    ) {
+      return;
+    }
+
+    const interval = setInterval(() => {
+      setTimers((prev) => {
+        const turn = gameState.currentPlayer;
+        const nextVal = prev[turn] - 1;
+        if (nextVal <= 0) {
+          const nextTimers = { ...prev, [turn]: 0 };
+          finishFirestoreMatch({
+            matchId: onlineRoomId,
+            status: 'timeout',
+            winnerColor: oppositeColor(turn),
+            blancaRemaining: nextTimers.blanca,
+            negraRemaining: nextTimers.negra,
+          });
+          return nextTimers;
+        }
+        return { ...prev, [turn]: nextVal };
+      });
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [activeType, onlineTransport, activeTimed, gameState.status, gameState.currentPlayer, gameOverMsg, onlineRoomId]);
 
   // Local & Bot clock countdown
   useEffect(() => {
@@ -333,24 +455,69 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
 
   const startOnlineSearch = () => {
     const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setOnlinePhase('no_players');
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      setOnlineTransport('ws');
+      setOnlinePhase('searching');
+      ws.send(
+        JSON.stringify({
+          type: 'find_match',
+          timeSeconds: timedMode ? timePerPlayer : 0,
+          incrementSecs: timedMode ? incrementSecs : 0,
+        })
+      );
       return;
     }
-    setOnlinePhase('searching');
-    ws.send(
-      JSON.stringify({
-        type: 'find_match',
+
+    if (firebaseVerified) {
+      cancelFirestoreQueueRef.current?.().catch(() => undefined);
+      setOnlineTransport('firestore');
+      setOnlinePhase('searching');
+      onlineRecordedRef.current = false;
+      prevOnlineMoveCountRef.current = 0;
+
+      const cancelFn = enterFirestoreMatchmaking({
+        username: playerName,
+        elo: playerElo,
+        timed: timedMode,
         timeSeconds: timedMode ? timePerPlayer : 0,
         incrementSecs: timedMode ? incrementSecs : 0,
-      })
-    );
+        onWaiting: () => setOnlinePhase('searching'),
+        onNoPlayersYet: () => setOnlinePhase('no_players'),
+        onMatched: ({ matchId, myColor, mySessionId }) => {
+          cancelFirestoreQueueRef.current = null;
+          setOnlineTransport('firestore');
+          setOnlineSessionId(mySessionId);
+          setOnlineRoomId(matchId);
+          setOnlineMyColor(myColor);
+          setOnlinePhase('playing');
+          setActiveType('online');
+          setGameState(createInitialGameState());
+          setActiveTimed(timedMode);
+          setActiveIncrement(timedMode ? incrementSecs : 0);
+          setTimers({
+            blanca: timedMode ? timePerPlayer : 0,
+            negra: timedMode ? timePerPlayer : 0,
+          });
+          setPaused(false);
+          setGameOverMsg(null);
+          playGameSound('empezar');
+        },
+      });
+      cancelFirestoreQueueRef.current = cancelFn;
+      return;
+    }
+
+    setOnlinePhase('no_players');
   };
 
   const cancelOnlineSearch = () => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'cancel_queue' }));
+    }
+    if (cancelFirestoreQueueRef.current) {
+      cancelFirestoreQueueRef.current().catch(() => undefined);
+      cancelFirestoreQueueRef.current = null;
     }
     setOnlinePhase('idle');
   };
@@ -367,6 +534,38 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
         setTimeout(() => setIllegalSq(null), 600);
         return;
       }
+
+      if (onlineTransport === 'firestore' && onlineRoomId) {
+        const moverColor = gameState.currentPlayer;
+        const nextTimers = { ...timers };
+        if (activeTimed) {
+          nextTimers[moverColor] = Math.min(7200, nextTimers[moverColor] + activeIncrement);
+        }
+        const moveIndex = gameState.history.length;
+        prevOnlineMoveCountRef.current = Math.max(prevOnlineMoveCountRef.current, moveIndex + 1);
+        setGameState(checkLocal.nextState);
+        setTimers(nextTimers);
+        if (checkLocal.isCheck) playGameSound('jaque');
+        else if (checkLocal.wasCapture) playGameSound('captura');
+        else playGameSound('mover');
+
+        submitFirestoreMove({
+          matchId: onlineRoomId,
+          moveIndex,
+          color: moverColor,
+          fromRow,
+          fromCol,
+          toRow,
+          toCol,
+          nextTurn: checkLocal.nextState.currentPlayer,
+          nextStatus: checkLocal.nextState.status,
+          winnerColor: checkLocal.nextState.winner,
+          blancaRemaining: nextTimers.blanca,
+          negraRemaining: nextTimers.negra,
+        });
+        return;
+      }
+
       wsRef.current?.send(
         JSON.stringify({ type: 'make_move', fromRow, fromCol, toRow, toCol })
       );
@@ -419,6 +618,16 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
   const handleResign = () => {
     if (gameOverMsg) return;
     if (activeType === 'online') {
+      if (onlineTransport === 'firestore' && onlineRoomId) {
+        finishFirestoreMatch({
+          matchId: onlineRoomId,
+          status: 'resign',
+          winnerColor: oppositeColor(onlineMyColor),
+          blancaRemaining: timers.blanca,
+          negraRemaining: timers.negra,
+        });
+        return;
+      }
       wsRef.current?.send(JSON.stringify({ type: 'resign' }));
       return;
     }
@@ -508,14 +717,14 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
 
     const getPlayerLabel = (c: PieceColor) => {
       if (activeType === 'online' && onlinePlayers) {
-        return `${onlinePlayers[c].name} (${onlinePlayers[c].elo})`;
+        return onlinePlayers[c].name;
       }
       if (activeType === 'bot') {
         return c === preferredColor
           ? lang === 'es'
             ? 'Tú'
             : 'You'
-          : `${botProfile.name[lang]} (${botProfile.elo})`;
+          : botProfile.name[lang];
       }
       return c === 'blanca' ? t.winnerWhite : t.winnerBlack;
     };
@@ -621,10 +830,21 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
                 type="button"
                 onClick={() => {
                   if (activeType === 'online' && !gameOverMsg) {
-                    wsRef.current?.send(JSON.stringify({ type: 'resign' }));
+                    if (onlineTransport === 'firestore' && onlineRoomId) {
+                      finishFirestoreMatch({
+                        matchId: onlineRoomId,
+                        status: 'resign',
+                        winnerColor: oppositeColor(onlineMyColor),
+                        blancaRemaining: timers.blanca,
+                        negraRemaining: timers.negra,
+                      });
+                    } else {
+                      wsRef.current?.send(JSON.stringify({ type: 'resign' }));
+                    }
                   }
                   setActiveType('none');
                   setOnlinePhase('idle');
+                  setOnlineRoomId(null);
                   setGameOverMsg(null);
                 }}
                 className="px-3 py-1.5 rounded-lg bg-[#25221b] hover:bg-white/10 border border-white/10 text-xs text-neutral-300 whitespace-nowrap"
@@ -934,93 +1154,126 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
                 </span>
               </div>
 
-              {onlinePhase === 'idle' && (
-                <button
-                  type="button"
-                  onClick={startOnlineSearch}
-                  className="inline-flex items-center gap-2.5 px-6 py-3 rounded-xl bg-[#d4a843] hover:bg-[#e0b653] text-[#121212] font-bold text-sm transition-colors"
-                >
-                  <Search className="w-4 h-4" />
-                  <span>{t.findOnlineBtn}</span>
-                </button>
-              )}
-
-              {onlinePhase === 'searching' && (
-                <div className="p-5 rounded-xl bg-[#25221b] border border-[#d4a843]/40 space-y-3">
-                  <p className="text-sm font-medium text-[#f5f2eb]">{t.searchingMsg}</p>
-                  <button
-                    type="button"
-                    onClick={cancelOnlineSearch}
-                    className="px-4 py-2 rounded-lg bg-[#1b1915] hover:bg-white/10 border border-white/15 text-xs font-semibold text-neutral-200"
-                  >
-                    {t.cancelSearchBtn}
-                  </button>
-                </div>
-              )}
-
-              {onlinePhase === 'no_players' && (
-                <div
-                  data-testid="no-players-online-banner"
-                  className="p-5 rounded-xl bg-[#25221b] border border-amber-500/45 space-y-4"
-                >
-                  <div>
-                    <h2 className="font-semibold text-base text-amber-300">
-                      {t.noPlayersOnlineTitle}
-                    </h2>
-                    <p className="text-sm text-neutral-300 mt-1 leading-relaxed">
-                      {t.noPlayersOnlineDesc}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {BOT_PROFILES.map((bot) => (
+              {!(wsRef.current && wsRef.current.readyState === WebSocket.OPEN) &&
+                !firebaseVerified && (
+                  <div className="p-5 rounded-xl bg-[#25221b] border border-[#d4a843]/40 space-y-3">
+                    <div>
+                      <h2 className="font-semibold text-base text-[#d4a843]">
+                        {t.onlineAuthNeededTitle}
+                      </h2>
+                      <p className="text-sm text-neutral-300 mt-1 leading-relaxed">
+                        {t.onlineAuthNeededDesc}
+                      </p>
+                    </div>
+                    {onQuickGoogleSignIn && (
                       <button
-                        key={bot.level}
                         type="button"
-                        onClick={() => {
-                          cancelOnlineSearch();
-                          onChangeModeTab('bots');
-                          startBotMatch(bot.level);
+                        disabled={connectingGoogle}
+                        onClick={async () => {
+                          setConnectingGoogle(true);
+                          await onQuickGoogleSignIn().finally(() => setConnectingGoogle(false));
                         }}
-                        className="flex items-center gap-3 p-3 rounded-lg bg-[#1b1915] hover:bg-[#3d3a28] border border-white/10 text-left transition-colors"
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#d4a843] hover:bg-[#e0b653] text-[#121212] font-bold text-sm transition-colors disabled:opacity-60"
                       >
-                        <img
-                          src={`./assets/negra-${bot.avatarPiece}.png`}
-                          alt={bot.name[lang]}
-                          className="w-9 h-9 object-contain shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold text-[#f5f2eb] truncate">
-                            {bot.name[lang]}
-                          </p>
-                          <p className="text-xs text-neutral-400 font-mono-num">
-                            {bot.title[lang]} · {bot.elo}
-                          </p>
-                        </div>
+                        <Wifi className="w-4 h-4" />
+                        <span>{t.onlineConnectGoogleBtn}</span>
                       </button>
-                    ))}
+                    )}
                   </div>
+                )}
 
-                  <div className="flex flex-wrap gap-3">
+              {((wsRef.current && wsRef.current.readyState === WebSocket.OPEN) ||
+                firebaseVerified) && (
+                <>
+                  {onlinePhase === 'idle' && (
                     <button
                       type="button"
-                      onClick={() => {
-                        cancelOnlineSearch();
-                        onChangeModeTab('bots');
-                      }}
-                      className="px-4 py-2 rounded-lg bg-[#d4a843] text-[#121212] text-xs font-bold"
+                      onClick={startOnlineSearch}
+                      className="inline-flex items-center gap-2.5 px-6 py-3 rounded-xl bg-[#d4a843] hover:bg-[#e0b653] text-[#121212] font-bold text-sm transition-colors"
                     >
-                      {t.playBotInstead}
+                      <Search className="w-4 h-4" />
+                      <span>{t.findOnlineBtn}</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={cancelOnlineSearch}
-                      className="px-4 py-2 rounded-lg bg-[#1b1915] border border-white/15 text-xs text-neutral-300"
+                  )}
+
+                  {onlinePhase === 'searching' && (
+                    <div className="p-5 rounded-xl bg-[#25221b] border border-[#d4a843]/40 space-y-3">
+                      <p className="text-sm font-medium text-[#f5f2eb]">{t.searchingMsg}</p>
+                      <button
+                        type="button"
+                        onClick={cancelOnlineSearch}
+                        className="px-4 py-2 rounded-lg bg-[#1b1915] hover:bg-white/10 border border-white/15 text-xs font-semibold text-neutral-200"
+                      >
+                        {t.cancelSearchBtn}
+                      </button>
+                    </div>
+                  )}
+
+                  {onlinePhase === 'no_players' && (
+                    <div
+                      data-testid="no-players-online-banner"
+                      className="p-5 rounded-xl bg-[#25221b] border border-amber-500/45 space-y-4"
                     >
-                      {t.cancelSearchBtn}
-                    </button>
-                  </div>
-                </div>
+                      <div>
+                        <h2 className="font-semibold text-base text-amber-300">
+                          {t.noPlayersOnlineTitle}
+                        </h2>
+                        <p className="text-sm text-neutral-300 mt-1 leading-relaxed">
+                          {t.noPlayersOnlineDesc}
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {BOT_PROFILES.map((bot) => (
+                          <button
+                            key={bot.level}
+                            type="button"
+                            onClick={() => {
+                              cancelOnlineSearch();
+                              onChangeModeTab('bots');
+                              startBotMatch(bot.level);
+                            }}
+                            className="flex items-center gap-3 p-3 rounded-lg bg-[#1b1915] hover:bg-[#3d3a28] border border-white/10 text-left transition-colors"
+                          >
+                            <img
+                              src={`./assets/negra-${bot.avatarPiece}.png`}
+                              alt={bot.name[lang]}
+                              className="w-9 h-9 object-contain shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-[#f5f2eb] truncate">
+                                {bot.name[lang]}
+                              </p>
+                              <p className="text-xs text-neutral-400 font-mono-num">
+                                {bot.title[lang]}
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            cancelOnlineSearch();
+                            onChangeModeTab('bots');
+                          }}
+                          className="px-4 py-2 rounded-lg bg-[#d4a843] text-[#121212] text-xs font-bold"
+                        >
+                          {t.playBotInstead}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelOnlineSearch}
+                          className="px-4 py-2 rounded-lg bg-[#1b1915] border border-white/15 text-xs text-neutral-300"
+                        >
+                          {t.cancelSearchBtn}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -1055,7 +1308,7 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
                             {bot.name[lang]}
                           </span>
                           <span className="font-mono-num text-xs text-[#d4a843] shrink-0">
-                            Elo {bot.elo}
+                            {t.levelPrefix} {bot.level}
                           </span>
                         </div>
                         <p className="text-xs text-neutral-400">{bot.title[lang]}</p>

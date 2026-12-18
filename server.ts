@@ -758,10 +758,7 @@ function attachWebSockets(server: http.Server): void {
 
         // Look for another real human player currently waiting in queue
         const opponentIdx = waitingQueue.findIndex(
-          (q) =>
-            q.connId !== connId &&
-            clients.has(q.connId) &&
-            (!client.userId || clients.get(q.connId)?.userId !== client.userId)
+          (q) => q.connId !== connId && clients.has(q.connId)
         );
 
         if (opponentIdx !== -1) {

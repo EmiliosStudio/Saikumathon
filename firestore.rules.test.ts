@@ -27,6 +27,13 @@ export function verifyRulesSourceInvariants(rulesText: string): void {
   assert.match(rulesText, /function\s+isValidLessonProgress/);
   assert.match(rulesText, /function\s+isValidUsernameLookup/);
   assert.match(rulesText, /function\s+isValidLeaderboardEntry/);
+  assert.match(rulesText, /function\s+isValidOnlinePresence/);
+  assert.match(rulesText, /function\s+isValidOnlineQueueEntry/);
+  assert.match(rulesText, /function\s+isValidOnlineMatch/);
+  assert.match(rulesText, /function\s+isValidOnlineMove/);
+  assert.match(rulesText, /existsAfter\(/);
+  assert.match(rulesText, /getAfter\(/);
+  assert.match(rulesText, /existing\(\)\.status\s*==\s*'playing'/);
   assert.match(rulesText, /request\.time/);
   assert.match(rulesText, /affectedKeys\(\)\.hasOnly/);
   assert.equal(DIRTY_DOZEN_CASES.length, 12);
