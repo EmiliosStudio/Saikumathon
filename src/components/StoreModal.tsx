@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { CheckCircle2, Coins, Flame, Lightbulb, RotateCcw, Shield, X } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import type { Lang } from '../i18n/translations.ts';
+import { parseJsonSafe, saveStaticUser } from '../utils/api.ts';
 import type { UserProfile } from './AuthModal.tsx';
 
 interface StoreModalProps {
@@ -84,13 +85,34 @@ export const StoreModal: React.FC<StoreModalProps> = ({
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
         body: JSON.stringify({ itemId }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setFeedback({ ok: false, text: data.error || 'Error en la compra' });
+      }).catch(() => null);
+      const data = res ? await parseJsonSafe<{ user: UserProfile; error?: string }>(res) : null;
+      if (data) {
+        if (!res?.ok) {
+          setFeedback({ ok: false, text: data.error || 'Error en la compra' });
+        } else {
+          onUpdated(data.user);
+          setFeedback({ ok: true, text: t.purchasedMsg });
+        }
       } else {
-        onUpdated(data.user);
-        setFeedback({ ok: true, text: t.purchasedMsg });
+        // Static hosting fallback
+        const item = items.find((x) => x.id === itemId);
+        if (!item || user.coins < item.cost) {
+          setFeedback({ ok: false, text: 'No tienes suficientes SaikuCoins.' });
+        } else {
+          const nextUser: UserProfile = {
+            ...user,
+            coins: user.coins - item.cost,
+            streak: itemId === 'recover_streak' ? Math.max(user.streak, user.previousStreak) : user.streak,
+            previousStreak: itemId === 'recover_streak' ? 0 : user.previousStreak,
+            streakFreezes: itemId === 'streak_freeze' ? user.streakFreezes + 1 : user.streakFreezes,
+            hintCredits: itemId === 'hint_pack' ? user.hintCredits + 3 : user.hintCredits,
+            undoTokens: itemId === 'undo_pack' ? user.undoTokens + 3 : user.undoTokens,
+          };
+          saveStaticUser(nextUser);
+          onUpdated(nextUser);
+          setFeedback({ ok: true, text: t.purchasedMsg });
+        }
       }
     } catch {
       setFeedback({ ok: false, text: 'No se pudo completar la compra.' });

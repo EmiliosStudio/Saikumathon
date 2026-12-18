@@ -33,12 +33,20 @@ import { StoreModal } from './components/StoreModal.tsx';
 import type { BotLevel } from './engine/bots.ts';
 import {
   auth,
+  fetchLeaderboardFromFirestore,
   signOut as firebaseSignOut,
+  loadUserProfileFromFirestore,
   syncLessonToFirestore,
   syncVerifiedUserToFirestore,
 } from './firebase.ts';
 import { TRANSLATIONS } from './i18n/translations.ts';
 import type { Lang } from './i18n/translations.ts';
+import {
+  isStaticHosting,
+  loadStaticUser,
+  parseJsonSafe,
+  saveStaticUser,
+} from './utils/api.ts';
 import { setSoundMuted } from './utils/sounds.ts';
 
 export default function App() {
@@ -107,11 +115,18 @@ export default function App() {
 
   const fetchLeaderboard = useCallback(async () => {
     try {
-      const res = await fetch('/api/leaderboard');
-      if (res.ok) {
-        const data = await res.json();
-        setLeaderboard(data.players || []);
+      if (!isStaticHosting()) {
+        const res = await fetch('/api/leaderboard');
+        const data = await parseJsonSafe<{
+          players?: Array<{ username: string; avatarUrl?: string; elo: number; wins: number; xp: number }>;
+        }>(res);
+        if (res.ok && data) {
+          setLeaderboard(data.players || []);
+          return;
+        }
       }
+      const fsPlayers = await fetchLeaderboardFromFirestore();
+      if (fsPlayers.length > 0) setLeaderboard(fsPlayers);
     } catch {
       // Ignore network hiccup
     }
@@ -119,14 +134,30 @@ export default function App() {
 
   const refreshProfile = useCallback(async () => {
     try {
-      const headers: Record<string, string> = {};
-      if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      const res = await fetch('/api/auth/me', { headers });
-      if (res.ok) {
-        const data = await res.json();
-        setUser(data.user || null);
-        if (data.token) setAuthToken(data.token);
+      if (!isStaticHosting()) {
+        const headers: Record<string, string> = {};
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        const res = await fetch('/api/auth/me', { headers });
+        const data = await parseJsonSafe<{ user?: UserProfile | null; token?: string }>(res);
+        if (res.ok && data) {
+          setUser(data.user || null);
+          if (data.token) setAuthToken(data.token);
+          fetchLeaderboard();
+          return;
+        }
       }
+      const fbUid = auth.currentUser?.uid;
+      if (fbUid) {
+        const cloud = await loadUserProfileFromFirestore(fbUid);
+        if (cloud) {
+          setUser(cloud);
+          saveStaticUser(cloud);
+          fetchLeaderboard();
+          return;
+        }
+      }
+      const localUser = loadStaticUser();
+      if (localUser) setUser(localUser);
     } catch {
       // Ignore
     }
@@ -137,12 +168,16 @@ export default function App() {
     refreshProfile();
   }, []);
 
-  // Connect real WebSocket to /ws
+  // Connect real WebSocket to /ws (disabled on static-only hosts like github.io)
   useEffect(() => {
-    if (typeof window === 'undefined' || window.location.protocol === 'file:') return;
+    if (typeof window === 'undefined' || isStaticHosting()) {
+      setOnlineCount(0);
+      return;
+    }
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/ws`;
     let closed = false;
+    let openedOnce = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
@@ -151,6 +186,7 @@ export default function App() {
       wsRef.current = ws;
 
       ws.onopen = () => {
+        openedOnce = true;
         if (authToken) {
           ws.send(JSON.stringify({ type: 'auth_sync', token: authToken }));
         }
@@ -168,8 +204,10 @@ export default function App() {
       };
 
       ws.onclose = () => {
-        if (!closed) {
-          reconnectTimer = setTimeout(connect, 2000);
+        if (!closed && openedOnce) {
+          reconnectTimer = setTimeout(connect, 2500);
+        } else if (!openedOnce) {
+          setOnlineCount(0);
         }
       };
     };
@@ -185,6 +223,7 @@ export default function App() {
   const handleAuthenticated = (nextUser: UserProfile, token: string) => {
     setUser(nextUser);
     setAuthToken(token);
+    if (isStaticHosting()) saveStaticUser(nextUser);
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'auth_sync', token }));
     }
@@ -194,6 +233,7 @@ export default function App() {
 
   const handleProfileUpdated = (nextUser: UserProfile) => {
     setUser(nextUser);
+    if (isStaticHosting()) saveStaticUser(nextUser);
     syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
     fetchLeaderboard();
   };
@@ -201,17 +241,20 @@ export default function App() {
   const handleLogout = async () => {
     setUserMenuOpen(false);
     try {
-      await fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: {
-          'X-Requested-With': 'XMLHttpRequest',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-      });
+      if (!isStaticHosting()) {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+        });
+      }
     } catch {
       // Ignore
     }
     await firebaseSignOut(auth).catch(() => undefined);
+    saveStaticUser(null);
     setUser(null);
     setAuthToken('');
   };
@@ -231,23 +274,36 @@ export default function App() {
       return;
     }
     try {
-      const res = await fetch('/api/progress/lesson', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({ lessonId }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.user) {
+      if (!isStaticHosting()) {
+        const res = await fetch('/api/progress/lesson', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify({ lessonId }),
+        });
+        const data = await parseJsonSafe<{ user?: UserProfile }>(res);
+        if (res.ok && data?.user) {
           setUser(data.user);
           syncVerifiedUserToFirestore(data.user).catch(() => undefined);
           syncLessonToFirestore(lessonId).catch(() => undefined);
+          fetchLeaderboard();
+          return;
         }
-        fetchLeaderboard();
+      }
+      if (!user.completedLessons.includes(lessonId)) {
+        const nextUser: UserProfile = {
+          ...user,
+          xp: user.xp + 12,
+          coins: user.coins + 8,
+          completedLessons: [...user.completedLessons, lessonId],
+        };
+        setUser(nextUser);
+        saveStaticUser(nextUser);
+        syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
+        syncLessonToFirestore(lessonId).catch(() => undefined);
       }
     } catch {
       // Ignore
@@ -274,23 +330,37 @@ export default function App() {
       return;
     }
     try {
-      const res = await fetch('/api/progress/lesson', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({ jumpThroughUnitNumber: unitNumber }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.user) {
+      if (!isStaticHosting()) {
+        const res = await fetch('/api/progress/lesson', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify({ jumpThroughUnitNumber: unitNumber }),
+        });
+        const data = await parseJsonSafe<{ user?: UserProfile }>(res);
+        if (res.ok && data?.user) {
           setUser(data.user);
           syncVerifiedUserToFirestore(data.user).catch(() => undefined);
+          fetchLeaderboard();
+          return;
         }
-        fetchLeaderboard();
       }
+      const nextSet = new Set(user.completedLessons);
+      for (let u = 1; u < unitNumber; u++) {
+        for (let l = 1; l <= 10; l++) nextSet.add(`u${u}-l${l}`);
+      }
+      const nextUser: UserProfile = {
+        ...user,
+        xp: user.xp + 30,
+        coins: user.coins + 20,
+        completedLessons: Array.from(nextSet),
+      };
+      setUser(nextUser);
+      saveStaticUser(nextUser);
+      syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
     } catch {
       // Ignore
     }
@@ -299,22 +369,35 @@ export default function App() {
   const handleCompleteChallenge = async (challengeId: string, isDaily: boolean) => {
     if (!user) return;
     try {
-      const res = await fetch('/api/progress/challenge', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({ challengeId, isDaily }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.user) {
+      if (!isStaticHosting()) {
+        const res = await fetch('/api/progress/challenge', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify({ challengeId, isDaily }),
+        });
+        const data = await parseJsonSafe<{ user?: UserProfile }>(res);
+        if (res.ok && data?.user) {
           setUser(data.user);
           syncVerifiedUserToFirestore(data.user).catch(() => undefined);
+          fetchLeaderboard();
+          return;
         }
-        fetchLeaderboard();
+      }
+      if (!user.completedChallenges.includes(challengeId)) {
+        const nextUser: UserProfile = {
+          ...user,
+          xp: user.xp + 35,
+          coins: user.coins + 25,
+          streak: isDaily ? user.streak + 1 : user.streak,
+          completedChallenges: [...user.completedChallenges, challengeId],
+        };
+        setUser(nextUser);
+        saveStaticUser(nextUser);
+        syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
       }
     } catch {
       // Ignore
@@ -324,23 +407,35 @@ export default function App() {
   const handleRecordBotMatch = async (outcome: 'win' | 'loss' | 'draw', botLevel: BotLevel) => {
     if (!user) return;
     try {
-      const res = await fetch('/api/progress/bot-match', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({ outcome, botLevel }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.user) {
+      if (!isStaticHosting()) {
+        const res = await fetch('/api/progress/bot-match', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify({ outcome, botLevel }),
+        });
+        const data = await parseJsonSafe<{ user?: UserProfile }>(res);
+        if (res.ok && data?.user) {
           setUser(data.user);
           syncVerifiedUserToFirestore(data.user).catch(() => undefined);
+          fetchLeaderboard();
+          return;
         }
-        fetchLeaderboard();
       }
+      const nextUser: UserProfile = {
+        ...user,
+        wins: outcome === 'win' ? user.wins + 1 : user.wins,
+        losses: outcome === 'loss' ? user.losses + 1 : user.losses,
+        draws: outcome === 'draw' ? user.draws + 1 : user.draws,
+        xp: user.xp + (outcome === 'win' ? 40 : 10),
+        coins: user.coins + (outcome === 'win' ? 20 : 5),
+      };
+      setUser(nextUser);
+      saveStaticUser(nextUser);
+      syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
     } catch {
       // Ignore
     }
@@ -349,20 +444,28 @@ export default function App() {
   const handleUseHint = async (): Promise<boolean> => {
     if (!user) return false;
     try {
-      const res = await fetch('/api/store/use-hint', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-      });
-      if (!res.ok) return false;
-      const data = await res.json();
-      if (data.user) {
-        setUser(data.user);
-        syncVerifiedUserToFirestore(data.user).catch(() => undefined);
+      if (!isStaticHosting()) {
+        const res = await fetch('/api/store/use-hint', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+        });
+        const data = await parseJsonSafe<{ user?: UserProfile }>(res);
+        if (data) {
+          if (!res.ok || !data.user) return false;
+          setUser(data.user);
+          syncVerifiedUserToFirestore(data.user).catch(() => undefined);
+          return true;
+        }
       }
+      if (user.hintCredits <= 0) return false;
+      const nextUser: UserProfile = { ...user, hintCredits: user.hintCredits - 1 };
+      setUser(nextUser);
+      saveStaticUser(nextUser);
+      syncVerifiedUserToFirestore(nextUser).catch(() => undefined);
       return true;
     } catch {
       return false;

@@ -4,13 +4,16 @@ import {
   auth,
   createUserWithEmailAndPassword,
   googleProvider,
+  loadUserProfileFromFirestore,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   syncVerifiedUserToFirestore,
 } from '../firebase.ts';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import type { Lang } from '../i18n/translations.ts';
+import { loadStaticUser, parseJsonSafe, saveStaticUser } from '../utils/api.ts';
 
 export interface UserProfile {
   id: string;
@@ -66,18 +69,81 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
 
-  const syncFirebaseTokenToServer = async (idToken: string, preferredUsername?: string) => {
-    const res = await fetch('/api/auth/firebase-sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-      body: JSON.stringify({ idToken, preferredUsername }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Error al sincronizar con Firebase');
+  const makeFallbackProfile = (
+    uid: string,
+    rawName: string,
+    userEmail: string | null,
+    avatar?: string | null
+  ): UserProfile => {
+    const clean = rawName
+      .trim()
+      .replace(/[^a-zA-Z0-9_.\-]/g, '_')
+      .slice(0, 20);
+    const safeName = clean.length >= 3 ? clean : `Player_${uid.slice(0, 6)}`;
+    return {
+      id: uid,
+      username: safeName,
+      email: userEmail,
+      avatarUrl: avatar || './assets/blanca-perro.png',
+      elo: 1200,
+      coins: 100,
+      xp: 0,
+      streak: 0,
+      previousStreak: 0,
+      streakFreezes: 0,
+      hintCredits: 2,
+      undoTokens: 1,
+      lastDailyDate: null,
+      wins: 0,
+      losses: 0,
+      draws: 0,
+      completedLessons: [],
+      completedChallenges: [],
+      firebaseUid: uid,
+    };
+  };
+
+  const syncFirebaseTokenToServer = async (
+    idToken: string,
+    preferredUsername?: string,
+    firebaseUser?: { uid: string; email: string | null; displayName: string | null; photoURL: string | null }
+  ) => {
+    try {
+      const res = await fetch('/api/auth/firebase-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({ idToken, preferredUsername }),
+      });
+      const data = await parseJsonSafe<{ user: UserProfile; token: string; error?: string }>(res);
+      if (data) {
+        if (!res.ok) {
+          throw new Error(data.error || 'Error al sincronizar con Firebase');
+        }
+        await syncVerifiedUserToFirestore(data.user).catch(() => undefined);
+        return { user: data.user, token: data.token };
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('sincronizar')) {
+        throw err;
+      }
     }
-    await syncVerifiedUserToFirestore(data.user).catch(() => undefined);
-    return data as { user: UserProfile; token: string };
+
+    // Static hosting fallback (GitHub Pages without Node API): use Firestore + local persistence
+    const uid = firebaseUser?.uid || auth.currentUser?.uid || `fb_${Date.now()}`;
+    const existingCloud = await loadUserProfileFromFirestore(uid);
+    const existingLocal = loadStaticUser();
+    const profile =
+      existingCloud ||
+      (existingLocal && existingLocal.id === uid ? existingLocal : null) ||
+      makeFallbackProfile(
+        uid,
+        preferredUsername || firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Player',
+        firebaseUser?.email ?? auth.currentUser?.email ?? null,
+        firebaseUser?.photoURL || null
+      );
+    await syncVerifiedUserToFirestore(profile).catch(() => undefined);
+    saveStaticUser(profile);
+    return { user: profile, token: idToken };
   };
 
   const handleGoogleSignIn = async () => {
@@ -86,7 +152,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       const idToken = await cred.user.getIdToken();
-      const synced = await syncFirebaseTokenToServer(idToken, cred.user.displayName || undefined);
+      const synced = await syncFirebaseTokenToServer(idToken, cred.user.displayName || undefined, {
+        uid: cred.user.uid,
+        email: cred.user.email,
+        displayName: cred.user.displayName,
+        photoURL: cred.user.photoURL,
+      });
       onAuthenticated(synced.user, synced.token);
       onClose();
     } catch (err) {
@@ -106,16 +177,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setErrorMsg('');
     setLoading(true);
     try {
-      // Authenticate against SQLite username/email + password backend
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({ username, password }),
-      });
-      const data = await res.json();
+      }).catch(() => null);
+      const data = res ? await parseJsonSafe<{ user: UserProfile; token: string; error?: string }>(res) : null;
 
-      if (res.ok) {
-        // Also sign into Firebase Auth when email is known (non-blocking if provider isn't toggled yet)
+      if (res && res.ok && data) {
         const loginEmail = data.user?.email || (username.includes('@') ? username.trim() : '');
         if (loginEmail) {
           await signInWithEmailAndPassword(auth, loginEmail, password).catch(() => undefined);
@@ -126,21 +195,39 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
 
-      // Fallback: if user signed up via Firebase Email/Password directly
+      // Firebase Email/Password fallback (works on static GitHub Pages too)
       if (username.includes('@')) {
         try {
           const cred = await signInWithEmailAndPassword(auth, username.trim(), password);
           const idToken = await cred.user.getIdToken();
-          const synced = await syncFirebaseTokenToServer(idToken);
+          const synced = await syncFirebaseTokenToServer(idToken, undefined, {
+            uid: cred.user.uid,
+            email: cred.user.email,
+            displayName: cred.user.displayName,
+            photoURL: cred.user.photoURL,
+          });
           onAuthenticated(synced.user, synced.token);
           onClose();
           return;
         } catch {
-          // Keep backend error message
+          // Continue to local/error fallback
         }
       }
 
-      setErrorMsg(data.error || 'Usuario o contraseña incorrectos.');
+      if (!data) {
+        const localSaved = loadStaticUser();
+        if (
+          localSaved &&
+          (localSaved.username.toLowerCase() === username.trim().toLowerCase() ||
+            localSaved.email?.toLowerCase() === username.trim().toLowerCase())
+        ) {
+          onAuthenticated(localSaved, '');
+          onClose();
+          return;
+        }
+      }
+
+      setErrorMsg(data?.error || 'Usuario o contraseña incorrectos.');
     } catch {
       setErrorMsg('No se pudo conectar con el servidor.');
     } finally {
@@ -154,14 +241,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setLoading(true);
     try {
       let firebaseUid: string | null = null;
+      let firebaseToken = '';
       const cleanEmail = email.trim();
       if (cleanEmail) {
         try {
           const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
           firebaseUid = cred.user.uid;
+          firebaseToken = await cred.user.getIdToken();
           await sendEmailVerification(cred.user).catch(() => undefined);
         } catch {
-          // If Firebase Email/Password isn't enabled in Firebase Console yet, SQLite still persists account cleanly
+          // If Firebase Email/Password isn't enabled in Firebase Console yet, fallback continues
         }
       }
 
@@ -169,12 +258,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({ username, password, email: cleanEmail, firebaseUid }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Error al crear cuenta');
+      }).catch(() => null);
+      const data = res ? await parseJsonSafe<{ user: UserProfile; token: string; error?: string }>(res) : null;
+
+      if (data) {
+        if (!res?.ok) {
+          setErrorMsg(data.error || 'Error al crear cuenta');
+        } else {
+          onAuthenticated(data.user, data.token);
+          onClose();
+        }
       } else {
-        onAuthenticated(data.user, data.token);
+        // Static GitHub Pages fallback
+        const localProfile = makeFallbackProfile(
+          firebaseUid || `local_${Date.now()}`,
+          username,
+          cleanEmail || null
+        );
+        saveStaticUser(localProfile);
+        onAuthenticated(localProfile, firebaseToken);
         onClose();
       }
     } catch {
@@ -194,19 +296,37 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({ identifier, deliveryPreference: deliveryPref }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'No se pudo encontrar ese usuario.');
-      } else {
-        setDeliveryType(data.delivery);
-        setIssuedCode(data.recoveryCode || null);
-        setResetStage('confirm');
-        if (data.delivery === 'email') {
-          setInfoMsg(`${t.recoveryEmailNotice} ${data.maskedEmail || ''}`);
+      }).catch(() => null);
+      const data = res
+        ? await parseJsonSafe<{
+            error?: string;
+            delivery?: 'email' | 'web_code';
+            recoveryCode?: string;
+            maskedEmail?: string;
+            username?: string;
+          }>(res)
+        : null;
+
+      if (data) {
+        if (!res?.ok) {
+          setErrorMsg(data.error || 'No se pudo encontrar ese usuario.');
         } else {
-          setInfoMsg(`${t.recoveryWebNotice} ${data.username}:`);
+          setDeliveryType(data.delivery || null);
+          setIssuedCode(data.recoveryCode || null);
+          setResetStage('confirm');
+          if (data.delivery === 'email') {
+            setInfoMsg(`${t.recoveryEmailNotice} ${data.maskedEmail || ''}`);
+          } else {
+            setInfoMsg(`${t.recoveryWebNotice} ${data.username || ''}:`);
+          }
         }
+      } else if (identifier.includes('@')) {
+        await sendPasswordResetEmail(auth, identifier.trim());
+        setDeliveryType('email');
+        setResetStage('confirm');
+        setInfoMsg(`${t.recoveryEmailNotice} ${identifier.trim()}`);
+      } else {
+        setErrorMsg('Introduce tu correo electrónico para recuperar mediante Firebase.');
       }
     } catch {
       setErrorMsg('Error al solicitar recuperación.');
@@ -224,10 +344,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({ identifier, code: resetCodeInput, newPassword }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Código inválido');
+      }).catch(() => null);
+      const data = res ? await parseJsonSafe<{ user: UserProfile; token: string; error?: string }>(res) : null;
+      if (!data || !res?.ok) {
+        setErrorMsg(data?.error || 'Código inválido');
       } else {
         onAuthenticated(data.user, data.token);
         onClose();

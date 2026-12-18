@@ -3,6 +3,7 @@ import {
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
   getAuth,
+  onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -12,11 +13,17 @@ import {
   verifyBeforeUpdateEmail,
 } from 'firebase/auth';
 import {
+  collection,
   doc,
   getDocFromServer,
+  getDocs,
   getFirestore,
+  limit,
+  orderBy,
+  query,
   serverTimestamp,
   setDoc,
+  where,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import type { UserProfile } from './components/AuthModal.tsx';
@@ -187,8 +194,72 @@ export async function syncLessonToFirestore(lessonId: string): Promise<void> {
   }
 }
 
+export async function loadUserProfileFromFirestore(uid: string): Promise<UserProfile | null> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+  try {
+    const snap = await getDocFromServer(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const lessonsSnap = await getDocs(
+      query(collection(db, 'users', uid, 'lessons'), where('uid', '==', uid))
+    ).catch(() => null);
+    const completedLessons = lessonsSnap
+      ? lessonsSnap.docs.map((d) => String(d.data().lessonId || d.id))
+      : [];
+
+    return {
+      id: uid,
+      username: String(data.username || 'Player'),
+      email: typeof data.email === 'string' ? data.email : auth.currentUser.email,
+      avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : './assets/blanca-perro.png',
+      elo: Number(data.elo ?? 1200),
+      coins: Number(data.coins ?? 100),
+      xp: Number(data.xp ?? 0),
+      streak: Number(data.streak ?? 0),
+      previousStreak: Number(data.previousStreak ?? 0),
+      streakFreezes: Number(data.streakFreezes ?? 0),
+      hintCredits: Number(data.hintCredits ?? 2),
+      undoTokens: Number(data.undoTokens ?? 1),
+      lastDailyDate: typeof data.lastDailyDate === 'string' && data.lastDailyDate ? data.lastDailyDate : null,
+      wins: Number(data.wins ?? 0),
+      losses: Number(data.losses ?? 0),
+      draws: Number(data.draws ?? 0),
+      completedLessons,
+      completedChallenges: Array.isArray(data.completedChallenges)
+        ? data.completedChallenges.map(String)
+        : [],
+      firebaseUid: uid,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchLeaderboardFromFirestore(): Promise<
+  Array<{ username: string; avatarUrl?: string; elo: number; wins: number; xp: number }>
+> {
+  if (!auth.currentUser) return [];
+  try {
+    const q = query(collection(db, 'leaderboard'), orderBy('elo', 'desc'), limit(20));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        username: String(data.username || 'Player'),
+        avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : './assets/blanca-perro.png',
+        elo: Number(data.elo ?? 1200),
+        wins: Number(data.wins ?? 0),
+        xp: Number(data.xp ?? 0),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
 export {
   createUserWithEmailAndPassword,
+  onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,

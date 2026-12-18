@@ -3,6 +3,7 @@ import { Camera, CheckCircle2, Lock, Mail, User, X } from 'lucide-react';
 import { auth, updatePassword, verifyBeforeUpdateEmail } from '../firebase.ts';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import type { Lang } from '../i18n/translations.ts';
+import { parseJsonSafe, saveStaticUser } from '../utils/api.ts';
 import type { UserProfile } from './AuthModal.tsx';
 
 interface SettingsModalProps {
@@ -107,12 +108,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
         body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Error al guardar cambios.');
-        setSaving(false);
-        return;
+      }).catch(() => null);
+      const data = res ? await parseJsonSafe<{ user: UserProfile; error?: string }>(res) : null;
+
+      if (data) {
+        if (!res?.ok) {
+          setErrorMsg(data.error || 'Error al guardar cambios.');
+          setSaving(false);
+          return;
+        }
+        onUpdated(data.user);
+      } else {
+        // Static hosting fallback (GitHub Pages without Node backend)
+        const nextUser: UserProfile = {
+          ...user,
+          username: username.trim() || user.username,
+          email: email.trim() || null,
+          avatarUrl,
+        };
+        saveStaticUser(nextUser);
+        onUpdated(nextUser);
       }
 
       // Sync email/password changes to Firebase Auth if signed into Firebase
@@ -125,7 +140,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         }
       }
 
-      onUpdated(data.user);
       setCurrentPassword('');
       setNewPassword('');
       setSavedMsg(t.savedNotice);
