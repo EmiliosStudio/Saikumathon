@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BOARD_SIZE,
   CAPTURE_ORDER,
@@ -42,6 +42,49 @@ export const SaikumathonBoard: React.FC<SaikumathonBoardProps> = ({
 }) => {
   const [selected, setSelected] = useState<{ row: number; col: number } | null>(null);
   const [dragFrom, setDragFrom] = useState<{ row: number; col: number } | null>(null);
+  const [animMove, setAnimMove] = useState<{
+    key: string;
+    toRow: number;
+    toCol: number;
+    dx: number;
+    dy: number;
+    active: boolean;
+  } | null>(null);
+  const lastMoveKeyRef = useRef<string>('');
+  const animTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!lastMove) {
+      lastMoveKeyRef.current = '';
+      setAnimMove(null);
+      return;
+    }
+    const key = `${lastMove.fromRow}-${lastMove.fromCol}-${lastMove.toRow}-${lastMove.toCol}`;
+    if (key === lastMoveKeyRef.current) return;
+    lastMoveKeyRef.current = key;
+
+    const dx = (lastMove.fromCol - lastMove.toCol) * 100;
+    const dy = (lastMove.fromRow - lastMove.toRow) * 100;
+    if (dx === 0 && dy === 0) return;
+
+    if (animTimerRef.current) clearTimeout(animTimerRef.current);
+    setAnimMove({ key, toRow: lastMove.toRow, toCol: lastMove.toCol, dx, dy, active: false });
+
+    const raf1 = requestAnimationFrame(() => {
+      const raf2 = requestAnimationFrame(() => {
+        setAnimMove((prev) => (prev && prev.key === key ? { ...prev, active: true } : prev));
+      });
+      animTimerRef.current = setTimeout(() => {
+        cancelAnimationFrame(raf2);
+        setAnimMove((prev) => (prev && prev.key === key ? null : prev));
+      }, 280);
+    });
+
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (animTimerRef.current) clearTimeout(animTimerRef.current);
+    };
+  }, [lastMove?.fromRow, lastMove?.fromCol, lastMove?.toRow, lastMove?.toCol]);
 
   const canInteractWithColor = (color: PieceColor): boolean => {
     if (allowedColor === 'none') return false;
@@ -167,7 +210,7 @@ export const SaikumathonBoard: React.FC<SaikumathonBoardProps> = ({
                 }}
                 className={`relative w-full h-full flex items-center justify-center p-0 border-0 bg-transparent focus-visible:outline-2 focus-visible:outline-[#d4a843] ${
                   isSelected ? 'selected-square' : ''
-                } ${isLast ? 'last-move-square' : ''} ${isCheck ? 'check-square' : ''} ${
+                } ${isLast ? 'last-move-square' : ''} ${
                   isHintFrom || isHintTo ? 'ring-2 ring-inset ring-emerald-400 bg-emerald-500/20' : ''
                 }`}
               >
@@ -185,22 +228,47 @@ export const SaikumathonBoard: React.FC<SaikumathonBoardProps> = ({
                     }`}
                   />
                 )}
-                {piece && (
-                  <img
-                    src={`./assets/${piece.color}-${piece.type}.png`}
-                    alt={`${piece.color} ${piece.type}`}
-                    draggable={canInteractWithColor(piece.color)}
-                    onDragStart={() => {
-                      if (!canInteractWithColor(piece.color)) return;
-                      setDragFrom({ row: r, col: c });
-                      setSelected({ row: r, col: c });
-                    }}
-                    onDragEnd={() => setDragFrom(null)}
-                    className={`w-[92%] h-[92%] object-contain z-[3] pointer-events-auto drop-shadow-[0_2px_3px_rgba(0,0,0,0.65)] transition-transform duration-150 ${
-                      flipped ? 'rotate-180' : ''
-                    } ${isIllegal ? 'illegal-move-animation' : ''}`}
-                  />
-                )}
+                {piece && (() => {
+                  const isAnimating = animMove?.toRow === r && animMove?.toCol === c;
+                  const slideStyle: React.CSSProperties | undefined = isAnimating
+                    ? {
+                        transform: animMove.active
+                          ? 'translate(0%, 0%)'
+                          : `translate(${animMove.dx}%, ${animMove.dy}%)`,
+                        transition: animMove.active
+                          ? 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)'
+                          : 'none',
+                        zIndex: 20,
+                      }
+                    : undefined;
+                  return (
+                    <span
+                      style={slideStyle}
+                      className={`relative w-full h-full flex items-center justify-center pointer-events-none ${
+                        isAnimating ? 'z-20' : 'z-[3]'
+                      }`}
+                    >
+                      <img
+                        src={`./assets/${piece.color}-${piece.type}.png`}
+                        alt={`${piece.color} ${piece.type}`}
+                        draggable={canInteractWithColor(piece.color)}
+                        onDragStart={() => {
+                          if (!canInteractWithColor(piece.color)) return;
+                          setDragFrom({ row: r, col: c });
+                          setSelected({ row: r, col: c });
+                        }}
+                        onDragEnd={() => setDragFrom(null)}
+                        className={`w-[92%] h-[92%] object-contain pointer-events-auto transition-transform duration-150 ${
+                          flipped ? 'rotate-180' : ''
+                        } ${
+                          isCheck
+                            ? 'piece-in-check'
+                            : 'drop-shadow-[0_2px_3px_rgba(0,0,0,0.65)]'
+                        } ${isIllegal ? 'illegal-move-animation' : ''}`}
+                      />
+                    </span>
+                  );
+                })()}
               </button>
             );
           })

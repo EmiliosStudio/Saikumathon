@@ -1,5 +1,6 @@
 import { COL_LETTERS, createEmptyBoard } from './saikumathon.ts';
 import type { BoardGrid, PieceColor, PieceType } from './saikumathon.ts';
+import { generateHardDailyChallenges } from './dailyGenerator.ts';
 
 export type AcademyNodeKind = 'lesson' | 'practice' | 'checkpoint' | 'boss';
 
@@ -52,6 +53,8 @@ export interface DailyChallenge {
   }>;
   kingMoved?: { blanca: boolean; negra: boolean };
   rookMoved?: { blanca: boolean; negra: boolean };
+  category?: 'mate_dog' | 'mate_knight' | 'mate_heavy' | 'fork' | 'capture' | 'surge_promo';
+  indexNumber?: number;
 }
 
 export function buildBoardFromSetup(
@@ -1049,9 +1052,11 @@ export const LEARNING_UNITS: LearningUnit[] = [
   ),
 ];
 
-export const DAILY_CHALLENGES: DailyChallenge[] = [
+const BASE_DAILY_CHALLENGES: DailyChallenge[] = [
   {
     id: 'dc-dog-mate',
+    category: 'mate_dog',
+    indexNumber: 1,
     title: { es: 'Asalto del Guardián', en: 'Guardian Strike' },
     prompt: {
       es: 'Encuentra el jaque mate en 1 jugada usando la movilidad de dos pasos del Perro Guardián.',
@@ -1076,6 +1081,8 @@ export const DAILY_CHALLENGES: DailyChallenge[] = [
   },
   {
     id: 'dc-knight-fork',
+    category: 'fork',
+    indexNumber: 2,
     title: { es: 'Doble del Caballo Saikuma', en: 'Saikuma Knight Fork' },
     prompt: {
       es: 'Salta en diagonal (±2, ±2) para dar jaque al rey negro y amenazar a la dama.',
@@ -1099,6 +1106,8 @@ export const DAILY_CHALLENGES: DailyChallenge[] = [
   },
   {
     id: 'dc-pawn-surge',
+    category: 'surge_promo',
+    indexNumber: 3,
     title: { es: 'Emboscada del Peón Veloz', en: 'Fast Pawn Ambush' },
     prompt: {
       es: 'Aprovecha la regla única de 3 casillas del peón inicial para dar un jaque mortal apoyado por el alfil.',
@@ -1124,6 +1133,8 @@ export const DAILY_CHALLENGES: DailyChallenge[] = [
   },
   {
     id: 'dc-queen-pin',
+    category: 'mate_heavy',
+    indexNumber: 4,
     title: { es: 'Remate en la Décima Fila', en: 'Back-Rank Finish' },
     prompt: {
       es: 'Encuentra la única jugada ganadora que da jaque mate inmediato en la última fila.',
@@ -1147,6 +1158,11 @@ export const DAILY_CHALLENGES: DailyChallenge[] = [
     ],
     solutions: [{ fromRow: 8, fromCol: 0, toRow: 0, toCol: 0 }],
   },
+];
+
+export const DAILY_CHALLENGES: DailyChallenge[] = [
+  ...BASE_DAILY_CHALLENGES,
+  ...generateHardDailyChallenges(996),
 ];
 
 export function getTodayChallengeIndex(date = new Date()): number {

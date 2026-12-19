@@ -31,10 +31,18 @@ export function verifyRulesSourceInvariants(rulesText: string): void {
   assert.match(rulesText, /function\s+isValidOnlineQueueEntry/);
   assert.match(rulesText, /function\s+isValidOnlineMatch/);
   assert.match(rulesText, /function\s+isValidOnlineMove/);
+  assert.match(rulesText, /function\s+isValidContactFormConfig/);
+  assert.match(rulesText, /function\s+isValidFriendship/);
+  assert.match(rulesText, /function\s+isValidFriendChat/);
+  assert.match(rulesText, /function\s+isValidFriendChatMessage/);
+  assert.match(rulesText, /function\s+isValidFriendChallenge/);
+  assert.match(rulesText, /1209600/);
   assert.match(rulesText, /existsAfter\(/);
   assert.match(rulesText, /getAfter\(/);
   assert.match(rulesText, /existing\(\)\.status\s*==\s*'playing'/);
   assert.match(rulesText, /request\.time/);
+  assert.match(rulesText, /hideLeaderboardName/);
+  assert.match(rulesText, /hideName/);
   assert.match(rulesText, /affectedKeys\(\)\.hasOnly/);
   assert.equal(DIRTY_DOZEN_CASES.length, 12);
 }

@@ -72,6 +72,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl || './assets/blanca-perro.png');
   const [username, setUsername] = useState(user.username);
   const [email, setEmail] = useState(user.email || '');
+  const [hideLeaderboardName, setHideLeaderboardName] = useState(Boolean(user.hideLeaderboardName));
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
@@ -97,10 +98,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSavedMsg('');
     setSaving(true);
     try {
-      const payload: Record<string, string> = {
+      const payload: Record<string, unknown> = {
         username: username.trim(),
         email: email.trim(),
         avatarUrl,
+        hideLeaderboardName,
       };
       if (newPassword.trim()) {
         payload.currentPassword = currentPassword;
@@ -152,6 +154,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           username: username.trim() || user.username,
           email: email.trim() || null,
           avatarUrl,
+          hideLeaderboardName,
         };
       }
 
@@ -282,6 +285,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </div>
           </div>
+
+          {/* Leaderboard Name Privacy Toggle */}
+          <label className="flex items-start gap-3 p-3 rounded-xl bg-[#12110e] border border-white/10 cursor-pointer hover:border-[#d4a843]/40 transition-colors">
+            <input
+              type="checkbox"
+              data-testid="settings-hide-name-checkbox"
+              checked={hideLeaderboardName}
+              onChange={(e) => setHideLeaderboardName(e.target.checked)}
+              className="mt-0.5 w-4 h-4 accent-[#d4a843] shrink-0"
+            />
+            <span className="space-y-0.5">
+              <span className="block text-xs font-semibold text-[#f5f2eb]">{t.hideNameLabel}</span>
+              <span className="block text-[11px] text-neutral-400 leading-snug">{t.hideNameDesc}</span>
+            </span>
+          </label>
 
           {/* Password change section */}
           <div className="pt-3 border-t border-white/10 space-y-3">

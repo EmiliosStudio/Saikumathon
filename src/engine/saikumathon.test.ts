@@ -133,6 +133,7 @@ test('all 100 learning lessons and daily challenges have valid expected moves', 
   }
   assert.equal(totalLessons, 100, 'Academy must contain exactly 100 interactive levels');
 
+  assert.equal(DAILY_CHALLENGES.length, 1000, 'Should provide 1,000 daily challenges');
   for (const dc of DAILY_CHALLENGES) {
     const state = {
       board: buildBoardFromSetup(dc.setup),
@@ -144,10 +145,21 @@ test('all 100 learning lessons and daily challenges have valid expected moves', 
       status: 'playing' as const,
       winner: null,
     };
+    assert.equal(
+      isKingInCheck(dc.playerColor, state.board),
+      false,
+      `Challenge ${dc.id} must not start with player king in check`
+    );
     const sol = dc.solutions[0];
     const res = applyMove(state, sol.fromRow, sol.fromCol, sol.toRow, sol.toCol);
     assert.equal(res.valid, true, `Daily challenge ${dc.id} solution must be valid`);
-    if (dc.id === 'dc-dog-mate' || dc.id === 'dc-queen-pin') {
+    if (
+      dc.id === 'dc-dog-mate' ||
+      dc.id === 'dc-queen-pin' ||
+      dc.category === 'mate_dog' ||
+      dc.category === 'mate_knight' ||
+      dc.category === 'mate_heavy'
+    ) {
       assert.equal(res.nextState.status, 'checkmate', `Challenge ${dc.id} should deliver checkmate`);
     }
     if (dc.id === 'dc-pawn-surge') {

@@ -1,20 +1,28 @@
 import React from 'react';
-import { ArrowRight, Bot, Coins, Compass, Flame, GraduationCap, Trophy, Users, Wifi } from 'lucide-react';
+import { ArrowRight, Bot, Coins, Compass, Eye, EyeOff, Flame, GraduationCap, Trophy, Users, Wifi } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import type { Lang } from '../i18n/translations.ts';
 import type { UserProfile } from './AuthModal.tsx';
 
-export type AppSection = 'home' | 'online' | 'bots' | 'local' | 'learn' | 'daily';
+export type AppSection = 'home' | 'online' | 'bots' | 'local' | 'friends' | 'learn' | 'daily';
 
 interface HubHomeViewProps {
   lang: Lang;
   user: UserProfile | null;
   onlineCount: number;
   queueCount: number;
-  leaderboard: Array<{ username: string; avatarUrl?: string; elo: number; wins: number; xp: number }>;
+  leaderboard: Array<{
+    username: string;
+    avatarUrl?: string;
+    elo: number;
+    wins: number;
+    xp: number;
+    hideName?: boolean;
+  }>;
   onNavigate: (section: AppSection) => void;
   onOpenAuth: () => void;
   onOpenStore: () => void;
+  onToggleHideLeaderboardName?: () => void;
 }
 
 export const HubHomeView: React.FC<HubHomeViewProps> = ({
@@ -26,6 +34,7 @@ export const HubHomeView: React.FC<HubHomeViewProps> = ({
   onNavigate,
   onOpenAuth,
   onOpenStore,
+  onToggleHideLeaderboardName,
 }) => {
   const t = TRANSLATIONS[lang];
   const visibleLeaderboard = leaderboard.slice(0, 3);
@@ -247,9 +256,36 @@ export const HubHomeView: React.FC<HubHomeViewProps> = ({
 
       {/* Compact Leaderboard */}
       <section className="bg-[#1b1915] border border-white/10 rounded-xl p-3.5 sm:p-4 space-y-2">
-        <div className="flex items-center gap-2">
-          <Trophy className="w-4 h-4 text-[#d4a843]" />
-          <h2 className="font-display font-bold tracking-tight text-base text-[#f5f2eb]">{t.hub.leaderboardTitle}</h2>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Trophy className="w-4 h-4 text-[#d4a843]" />
+            <h2 className="font-display font-bold tracking-tight text-base text-[#f5f2eb]">{t.hub.leaderboardTitle}</h2>
+          </div>
+          {user && onToggleHideLeaderboardName && (
+            <button
+              type="button"
+              data-testid="leaderboard-privacy-toggle"
+              onClick={onToggleHideLeaderboardName}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                user.hideLeaderboardName
+                  ? 'bg-[#3d3a28] border-[#d4a843]/60 text-[#d4a843]'
+                  : 'bg-[#12110e] border-white/10 text-neutral-300 hover:text-white hover:border-white/25'
+              }`}
+              title={t.settings.hideNameDesc}
+            >
+              {user.hideLeaderboardName ? (
+                <>
+                  <EyeOff className="w-3.5 h-3.5" />
+                  <span>{t.hub.anonymousName}</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{t.hub.hideNameToggle}</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
 
         {visibleLeaderboard.length === 0 ? (
@@ -266,23 +302,29 @@ export const HubHomeView: React.FC<HubHomeViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
-                {visibleLeaderboard.map((row, idx) => (
-                  <tr key={row.username}>
-                    <td className="py-1.5 pr-3 font-mono-num text-neutral-400">{idx + 1}</td>
-                    <td className="py-1.5 pr-3 font-semibold text-[#f5f2eb]">
-                      <div className="flex items-center gap-2">
-                        <img
-                          src={row.avatarUrl || './assets/blanca-perro.png'}
-                          alt={row.username}
-                          className="w-5 h-5 rounded-full object-cover border border-white/15"
-                        />
-                        <span>{row.username}</span>
-                      </div>
-                    </td>
-                    <td className="py-1.5 pr-3 font-mono-num text-[#d4a843]">{row.wins}</td>
-                    <td className="py-1.5 font-mono-num text-neutral-300">{row.xp}</td>
-                  </tr>
-                ))}
+                {visibleLeaderboard.map((row, idx) => {
+                  const isHidden = Boolean(row.hideName || row.username === 'Anonimo');
+                  const displayName = isHidden ? t.hub.anonymousName : row.username;
+                  return (
+                    <tr key={`${row.username}-${idx}`}>
+                      <td className="py-1.5 pr-3 font-mono-num text-neutral-400">{idx + 1}</td>
+                      <td className="py-1.5 pr-3 font-semibold text-[#f5f2eb]">
+                        <div className="flex items-center gap-2">
+                          <img
+                            src={row.avatarUrl || './assets/blanca-perro.png'}
+                            alt={displayName}
+                            className="w-5 h-5 rounded-full object-cover border border-white/15"
+                          />
+                          <span className={isHidden ? 'italic text-neutral-300' : ''}>
+                            {displayName}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-1.5 pr-3 font-mono-num text-[#d4a843]">{row.wins}</td>
+                      <td className="py-1.5 font-mono-num text-neutral-300">{row.xp}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

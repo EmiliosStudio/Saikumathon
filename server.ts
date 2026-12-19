@@ -403,12 +403,13 @@ app.patch('/api/user/settings', requireAuth, (req, res) => {
     return;
   }
 
-  const { username, email, avatarUrl, currentPassword, newPassword } = req.body ?? {};
+  const { username, email, avatarUrl, currentPassword, newPassword, hideLeaderboardName } = req.body ?? {};
   const updates: {
     username?: string;
     email?: string | null;
     avatarUrl?: string;
     newPassword?: string;
+    hideLeaderboardName?: boolean;
   } = {};
 
   if (typeof username === 'string') {
@@ -467,6 +468,10 @@ app.patch('/api/user/settings', requireAuth, (req, res) => {
       }
     }
     updates.newPassword = newPassword;
+  }
+
+  if (typeof hideLeaderboardName === 'boolean') {
+    updates.hideLeaderboardName = hideLeaderboardName;
   }
 
   const updated = updateUserSettings(userId, updates);

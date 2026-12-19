@@ -58,6 +58,7 @@ const columnMigrations: Array<[string, string]> = [
   ['hint_credits', 'INTEGER NOT NULL DEFAULT 2'],
   ['undo_tokens', 'INTEGER NOT NULL DEFAULT 1'],
   ['firebase_uid', 'TEXT'],
+  ['hide_leaderboard_name', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 for (const [col, def] of columnMigrations) {
   if (!existingCols.has(col)) {
@@ -87,6 +88,7 @@ export interface UserRow {
   completed_lessons: string;
   completed_challenges: string;
   firebase_uid: string | null;
+  hide_leaderboard_name?: number;
   created_at: string;
 }
 
@@ -109,6 +111,7 @@ export interface PublicUserProfile {
   draws: number;
   completedLessons: string[];
   completedChallenges: string[];
+  hideLeaderboardName: boolean;
   firebaseUid: string | null;
 }
 
@@ -191,6 +194,7 @@ export function toPublicProfile(row: UserRow): PublicUserProfile {
     draws: row.draws,
     completedLessons: Array.isArray(lessons) ? lessons : [],
     completedChallenges: Array.isArray(challenges) ? challenges : [],
+    hideLeaderboardName: Boolean(row.hide_leaderboard_name),
     firebaseUid: row.firebase_uid ?? null,
   };
 }
@@ -283,6 +287,7 @@ export function updateUserSettings(
     email?: string | null;
     avatarUrl?: string;
     newPassword?: string;
+    hideLeaderboardName?: boolean;
   }
 ): PublicUserProfile | undefined {
   const row = findUserById(userId);
@@ -302,6 +307,12 @@ export function updateUserSettings(
   }
   if (updates.avatarUrl !== undefined) {
     db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run(updates.avatarUrl, userId);
+  }
+  if (updates.hideLeaderboardName !== undefined) {
+    db.prepare('UPDATE users SET hide_leaderboard_name = ? WHERE id = ?').run(
+      updates.hideLeaderboardName ? 1 : 0,
+      userId
+    );
   }
   if (updates.newPassword !== undefined) {
     const nextHash = hashPassword(updates.newPassword);
@@ -506,10 +517,11 @@ export function getLeaderboard(limitCount = 10): Array<{
   elo: number;
   wins: number;
   xp: number;
+  hideName: boolean;
 }> {
-  return db
+  const rows = db
     .prepare(
-      'SELECT username, avatar_url as avatarUrl, elo, wins, xp FROM users ORDER BY wins DESC, xp DESC LIMIT ?'
+      'SELECT username, avatar_url as avatarUrl, elo, wins, xp, hide_leaderboard_name as hideFlag FROM users ORDER BY wins DESC, xp DESC LIMIT ?'
     )
     .all(limitCount) as Array<{
     username: string;
@@ -517,5 +529,17 @@ export function getLeaderboard(limitCount = 10): Array<{
     elo: number;
     wins: number;
     xp: number;
+    hideFlag: number;
   }>;
+  return rows.map((r) => {
+    const hideName = Boolean(r.hideFlag);
+    return {
+      username: hideName ? 'Anonimo' : r.username,
+      avatarUrl: r.avatarUrl,
+      elo: r.elo,
+      wins: r.wins,
+      xp: r.xp,
+      hideName,
+    };
+  });
 }

@@ -10,10 +10,12 @@ import {
   Home,
   Info,
   LogOut,
+  MessageSquare,
   Settings,
   ShoppingBag,
   User,
   Users,
+  UsersRound,
   Volume2,
   VolumeX,
   Wifi,
@@ -22,7 +24,9 @@ import {
 import { AcademyView } from './components/AcademyView.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import type { UserProfile } from './components/AuthModal.tsx';
+import { ContactModal } from './components/ContactModal.tsx';
 import { DailyChallengesView } from './components/DailyChallengesView.tsx';
+import { FriendsView } from './components/FriendsView.tsx';
 import { HowToMoveModal } from './components/HowToMoveModal.tsx';
 import { HubHomeView } from './components/HubHomeView.tsx';
 import type { AppSection } from './components/HubHomeView.tsx';
@@ -33,6 +37,7 @@ import { StoreModal } from './components/StoreModal.tsx';
 import type { BotLevel } from './engine/bots.ts';
 import {
   auth,
+  clearCachedFormsAccessToken,
   fetchLeaderboardFromFirestore,
   signOut as firebaseSignOut,
   formatFirebaseAuthError,
@@ -90,11 +95,19 @@ export default function App() {
   // Info modals
   const [showHowTo, setShowHowTo] = useState(false);
   const [showCredits, setShowCredits] = useState(false);
+  const [showContact, setShowContact] = useState(false);
   const [showOfficialWeb, setShowOfficialWeb] = useState(false);
 
   // Leaderboard & Live WebSocket state
   const [leaderboard, setLeaderboard] = useState<
-    Array<{ username: string; avatarUrl?: string; elo: number; wins: number; xp: number }>
+    Array<{
+      username: string;
+      avatarUrl?: string;
+      elo: number;
+      wins: number;
+      xp: number;
+      hideName?: boolean;
+    }>
   >([]);
   const [onlineCount, setOnlineCount] = useState(1);
   const [queueCount, setQueueCount] = useState(0);
@@ -131,7 +144,14 @@ export default function App() {
       if (!isStaticHosting()) {
         const res = await fetch('/api/leaderboard');
         const data = await parseJsonSafe<{
-          players?: Array<{ username: string; avatarUrl?: string; elo: number; wins: number; xp: number }>;
+          players?: Array<{
+            username: string;
+            avatarUrl?: string;
+            elo: number;
+            wins: number;
+            xp: number;
+            hideName?: boolean;
+          }>;
         }>(res);
         if (res.ok && data) {
           setLeaderboard(data.players || []);
@@ -293,6 +313,43 @@ export default function App() {
     fetchLeaderboard();
   };
 
+  const handleToggleHideLeaderboardName = async () => {
+    if (!user) return;
+    const nextHidden = !user.hideLeaderboardName;
+    const optimisticUser: UserProfile = { ...user, hideLeaderboardName: nextHidden };
+    setUser(optimisticUser);
+    syncLocalAccountProfile(optimisticUser);
+    saveStaticUser(optimisticUser);
+
+    if (!isStaticHosting()) {
+      try {
+        const res = await fetch('/api/user/settings', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify({ hideLeaderboardName: nextHidden }),
+        });
+        const data = await parseJsonSafe<{ user?: UserProfile }>(res);
+        if (res.ok && data?.user) {
+          setUser(data.user);
+          syncLocalAccountProfile(data.user);
+          saveStaticUser(data.user);
+          await syncVerifiedUserToFirestore(data.user).catch(() => undefined);
+          fetchLeaderboard();
+          return;
+        }
+      } catch {
+        // Fallback to direct Firestore sync below
+      }
+    }
+
+    await syncVerifiedUserToFirestore(optimisticUser).catch(() => undefined);
+    fetchLeaderboard();
+  };
+
   const handleLogout = async () => {
     setUserMenuOpen(false);
     try {
@@ -308,6 +365,7 @@ export default function App() {
     } catch {
       // Ignore
     }
+    clearCachedFormsAccessToken();
     await firebaseSignOut(auth).catch(() => undefined);
     saveStaticUser(null);
     setUser(null);
@@ -608,6 +666,7 @@ export default function App() {
     { id: 'online', label: t.nav.online, icon: <Wifi className="w-4 h-4" /> },
     { id: 'bots', label: t.nav.bots, icon: <Bot className="w-4 h-4" /> },
     { id: 'local', label: t.nav.local, icon: <Users className="w-4 h-4" /> },
+    { id: 'friends', label: t.nav.friends, icon: <UsersRound className="w-4 h-4" /> },
     { id: 'learn', label: t.nav.learn, icon: <GraduationCap className="w-4 h-4" /> },
     { id: 'daily', label: t.nav.daily, icon: <Flame className="w-4 h-4" /> },
   ];
@@ -672,6 +731,14 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setShowContact(true)}
+              className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-neutral-300 hover:bg-white/5"
+            >
+              <MessageSquare className="w-4 h-4 text-neutral-400" />
+              <span>{t.nav.contact}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowOfficialWeb(true)}
               className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-neutral-300 hover:bg-white/5"
             >
@@ -721,7 +788,15 @@ export default function App() {
               {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
           </div>
-          <p className="text-[11px] text-neutral-500 text-center">Emilio&apos;s Studio - 2026</p>
+          <div className="text-center space-y-0.5">
+            <p className="text-[11px] text-neutral-500">Emilio&apos;s Studio - 2026</p>
+            <p
+              data-testid="beta-notice"
+              className="text-[10px] text-[#d4a843]/85 font-medium tracking-wide"
+            >
+              {t.nav.betaNotice}
+            </p>
+          </div>
         </div>
       </aside>
 
@@ -884,6 +959,14 @@ export default function App() {
               <BookOpen className="w-3.5 h-3.5" />
               <span>{t.nav.howTo}</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setShowContact(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-300 whitespace-nowrap shrink-0"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>{t.nav.contact}</span>
+            </button>
           </div>
           <div className="flex items-center gap-1 shrink-0 pl-2 border-l border-white/10">
             <button
@@ -923,6 +1006,7 @@ export default function App() {
                 setAuthModalMode('login');
               }}
               onOpenStore={() => setShowStore(true)}
+              onToggleHideLeaderboardName={handleToggleHideLeaderboardName}
             />
           )}
 
@@ -951,6 +1035,16 @@ export default function App() {
               hintCredits={user?.hintCredits ?? 0}
               isLoggedIn={Boolean(user)}
               autoStartBot={isAutostart && section === 'bots'}
+            />
+          )}
+
+          {section === 'friends' && (
+            <FriendsView
+              lang={lang}
+              firebaseVerified={firebaseVerified}
+              user={user}
+              onQuickGoogleSignIn={handleQuickGoogleSignIn}
+              onRecordOnlineMatch={handleRecordOnlineMatch}
             />
           )}
 
@@ -1013,6 +1107,8 @@ export default function App() {
       )}
 
       {showHowTo && <HowToMoveModal lang={lang} onClose={() => setShowHowTo(false)} />}
+
+      {showContact && <ContactModal lang={lang} onClose={() => setShowContact(false)} />}
 
       {showCredits && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">

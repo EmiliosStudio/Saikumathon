@@ -46,6 +46,7 @@ export interface UserProfile {
   draws: number;
   completedLessons: string[];
   completedChallenges: string[];
+  hideLeaderboardName?: boolean;
   firebaseUid?: string | null;
 }
 
@@ -290,13 +291,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
 
+      const legacyActive = loadStaticUser();
+      const matchesLegacy =
+        legacyActive &&
+        (legacyActive.username.trim().toLowerCase() === ident.toLowerCase() ||
+          legacyActive.email?.trim().toLowerCase() === ident.toLowerCase());
+
       if (firebaseError) {
         setErrorMsg(formatFirebaseAuthError(firebaseError, lang));
-      } else if (!ident.includes('@') && localAuth.reason === 'not_found') {
+      } else if (matchesLegacy && localAuth.reason === 'not_found') {
         setErrorMsg(
           lang === 'es'
-            ? 'Usuario o contraseña incorrectos. Si accedes desde otro navegador o dispositivo, usa tu correo electrónico.'
-            : 'Incorrect username or password. On a different browser or device, sign in with your email address.'
+            ? 'Tu sesión anterior se guardó antes de la actualización sin contraseña local. Regístrate de nuevo con el mismo usuario y contraseña o entra con Google.'
+            : 'Your previous session was saved before the update without a local password. Register again with the same username and password, or sign in with Google.'
+        );
+      } else if (localAuth.reason === 'not_found') {
+        setErrorMsg(
+          lang === 'es'
+            ? 'No encontramos esa cuenta. Si la creaste antes de esta actualización o entraste con Google, vuelve a registrarte en «Registrarse» o pulsa «Continuar con Google».'
+            : 'We could not find that account. If you created it before this update or used Google, register again under "Register" or click "Continue with Google".'
         );
       } else {
         setErrorMsg(

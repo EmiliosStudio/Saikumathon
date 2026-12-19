@@ -91,6 +91,7 @@ service cloud.firestore {
           'losses',
           'draws',
           'completedChallenges',
+          'hideLeaderboardName',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -112,6 +113,7 @@ service cloud.firestore {
         data.losses is int && data.losses >= 0 && data.losses <= 1000000 &&
         data.draws is int && data.draws >= 0 && data.draws <= 1000000 &&
         isValidChallengeList(data.completedChallenges) &&
+        (!('hideLeaderboardName' in data) || data.hideLeaderboardName is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -135,13 +137,14 @@ service cloud.firestore {
 
     function isValidLeaderboardEntry(data, userId) {
       return data.keys().hasAll(['uid', 'username', 'avatarUrl', 'elo', 'wins', 'xp', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'username', 'avatarUrl', 'elo', 'wins', 'xp', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'avatarUrl', 'elo', 'wins', 'xp', 'hideName', 'updatedAt']) &&
         data.uid is string && data.uid.size() <= 128 && data.uid == userId &&
         isValidUsernameStr(data.username) &&
         data.avatarUrl is string && data.avatarUrl.size() <= 80000 &&
         data.elo is int && data.elo >= 100 && data.elo <= 5000 &&
         data.wins is int && data.wins >= 0 && data.wins <= 1000000 &&
         data.xp is int && data.xp >= 0 && data.xp <= 10000000 &&
+        (!('hideName' in data) || data.hideName is bool) &&
         data.updatedAt is timestamp;
     }
 
@@ -250,10 +253,10 @@ service cloud.firestore {
         data.blancaElo is int && data.blancaElo >= 100 && data.blancaElo <= 5000 &&
         data.negraElo is int && data.negraElo >= 100 && data.negraElo <= 5000 &&
         data.timed is bool &&
-        data.timeSeconds is int && data.timeSeconds >= 0 && data.timeSeconds <= 7200 &&
+        data.timeSeconds is int && data.timeSeconds >= 0 && data.timeSeconds <= 1209600 &&
         data.incrementSecs is int && data.incrementSecs >= 0 && data.incrementSecs <= 30 &&
-        data.blancaRemaining is int && data.blancaRemaining >= 0 && data.blancaRemaining <= 7200 &&
-        data.negraRemaining is int && data.negraRemaining >= 0 && data.negraRemaining <= 7200 &&
+        data.blancaRemaining is int && data.blancaRemaining >= 0 && data.blancaRemaining <= 1209600 &&
+        data.negraRemaining is int && data.negraRemaining >= 0 && data.negraRemaining <= 1209600 &&
         data.turn in ['blanca', 'negra'] &&
         data.moveCount is int && data.moveCount >= 0 && data.moveCount <= 1000 &&
         data.status in ['playing', 'checkmate', 'stalemate', 'timeout', 'resign', 'draw'] &&
@@ -294,6 +297,139 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidContactFormConfig(data) {
+      return data.keys().hasAll(['formId', 'embedUrl', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['formId', 'embedUrl', 'updatedByUid', 'updatedAt']) &&
+        data.formId is string && data.formId.size() >= 6 && data.formId.size() <= 120 && data.formId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.embedUrl is string && data.embedUrl.size() <= 256 && data.embedUrl.matches('^https://docs\\.google\\.com/forms/d/(e/)?[a-zA-Z0-9_\\-]+/viewform\\?embedded=true$') &&
+        isValidId(data.updatedByUid) && data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isFriendshipParticipant(data) {
+      return isVerifiedUser() && (data.userA == request.auth.uid || data.userB == request.auth.uid);
+    }
+
+    function isValidFriendship(data, friendshipId) {
+      return data.keys().hasAll([
+          'friendshipId',
+          'userA',
+          'userB',
+          'nameA',
+          'nameB',
+          'avatarA',
+          'avatarB',
+          'requesterUid',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'friendshipId',
+          'userA',
+          'userB',
+          'nameA',
+          'nameB',
+          'avatarA',
+          'avatarB',
+          'requesterUid',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.friendshipId) && data.friendshipId == friendshipId &&
+        isValidId(data.userA) &&
+        isValidId(data.userB) &&
+        data.userA != data.userB &&
+        isValidUsernameStr(data.nameA) &&
+        isValidUsernameStr(data.nameB) &&
+        data.avatarA is string && data.avatarA.size() <= 80000 &&
+        data.avatarB is string && data.avatarB.size() <= 80000 &&
+        isValidId(data.requesterUid) &&
+        (data.requesterUid == data.userA || data.requesterUid == data.userB) &&
+        data.status in ['pending', 'accepted', 'declined'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFriendChat(data, chatId) {
+      return data.keys().hasAll(['chatId', 'userA', 'userB', 'lastMessage', 'lastSenderUid', 'updatedAt']) &&
+        data.keys().hasOnly(['chatId', 'userA', 'userB', 'lastMessage', 'lastSenderUid', 'updatedAt']) &&
+        isValidId(data.chatId) && data.chatId == chatId &&
+        isValidId(data.userA) &&
+        isValidId(data.userB) &&
+        data.userA != data.userB &&
+        data.lastMessage is string && data.lastMessage.size() <= 500 &&
+        isValidId(data.lastSenderUid) && data.lastSenderUid == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFriendChatMessage(data, messageId) {
+      return data.keys().hasAll(['messageId', 'senderUid', 'senderName', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['messageId', 'senderUid', 'senderName', 'text', 'createdAt']) &&
+        isValidId(data.messageId) && data.messageId == messageId &&
+        isValidId(data.senderUid) && data.senderUid == request.auth.uid &&
+        isValidUsernameStr(data.senderName) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFriendChallenge(data, challengeId) {
+      return data.keys().hasAll([
+          'challengeId',
+          'fromUid',
+          'toUid',
+          'fromName',
+          'toName',
+          'fromAvatar',
+          'toAvatar',
+          'timed',
+          'timeSeconds',
+          'incrementSecs',
+          'daysPerMove',
+          'colorChoice',
+          'status',
+          'matchId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'challengeId',
+          'fromUid',
+          'toUid',
+          'fromName',
+          'toName',
+          'fromAvatar',
+          'toAvatar',
+          'timed',
+          'timeSeconds',
+          'incrementSecs',
+          'daysPerMove',
+          'colorChoice',
+          'status',
+          'matchId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.challengeId) && data.challengeId == challengeId &&
+        isValidId(data.fromUid) &&
+        isValidId(data.toUid) &&
+        data.fromUid != data.toUid &&
+        isValidUsernameStr(data.fromName) &&
+        isValidUsernameStr(data.toName) &&
+        data.fromAvatar is string && data.fromAvatar.size() <= 80000 &&
+        data.toAvatar is string && data.toAvatar.size() <= 80000 &&
+        data.timed is bool &&
+        data.timeSeconds is int && data.timeSeconds >= 0 && data.timeSeconds <= 1209600 &&
+        data.incrementSecs is int && data.incrementSecs >= 0 && data.incrementSecs <= 30 &&
+        data.daysPerMove is int && data.daysPerMove >= 0 && data.daysPerMove <= 14 &&
+        data.colorChoice in ['random', 'blanca', 'negra'] &&
+        data.status in ['pending', 'accepted', 'declined', 'cancelled'] &&
+        data.matchId is string && data.matchId.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // Private User Profile (strictly owner-only PII isolation)
@@ -329,6 +465,7 @@ service cloud.firestore {
           'losses',
           'draws',
           'completedChallenges',
+          'hideLeaderboardName',
           'updatedAt'
         ]);
       allow delete: if false;
@@ -389,6 +526,7 @@ service cloud.firestore {
           'elo',
           'wins',
           'xp',
+          'hideName',
           'updatedAt'
         ]);
       allow delete: if false;
@@ -463,10 +601,10 @@ service cloud.firestore {
         existing().uid == request.auth.uid;
     }
 
-    // Live Online Matches (participant-only access, terminal state locking)
+    // Live Online & Correspondence Matches (participant-only access, terminal state locking)
     match /online_matches/{matchId} {
       allow get: if isValidId(matchId) && isMatchParticipant(existing());
-      allow list: if false;
+      allow list: if isVerifiedUser() && (resource.data.blancaUid == request.auth.uid || resource.data.negraUid == request.auth.uid);
       allow create: if isValidId(matchId) &&
         isVerifiedUser() &&
         isValidOnlineMatch(incoming(), matchId) &&
@@ -549,6 +687,148 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if false;
       }
+    }
+
+    // Public non-PII app config (embedded Google Form URL for feedback & bug reports)
+    match /app_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'contact_form';
+      allow list: if false;
+      allow create: if isValidId(configId) &&
+        configId == 'contact_form' &&
+        isVerifiedUser() &&
+        isValidContactFormConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) &&
+        configId == 'contact_form' &&
+        isVerifiedUser() &&
+        isValidContactFormConfig(incoming()) &&
+        (existing().updatedByUid == request.auth.uid || (request.auth.token.email_verified == true && request.auth.token.email == 'emiliojosearjonaortigosa@gmail.com')) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['formId', 'embedUrl', 'updatedByUid', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Friend Requests & Accepted Friendships (strictly participant-only)
+    match /friendships/{friendshipId} {
+      allow get: if isValidId(friendshipId) && isFriendshipParticipant(existing());
+      allow list: if isVerifiedUser() && (resource.data.userA == request.auth.uid || resource.data.userB == request.auth.uid);
+      allow create: if isValidId(friendshipId) &&
+        isVerifiedUser() &&
+        isValidFriendship(incoming(), friendshipId) &&
+        incoming().requesterUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(friendshipId) &&
+        isVerifiedUser() &&
+        isFriendshipParticipant(existing()) &&
+        isValidFriendship(incoming(), friendshipId) &&
+        existing().status == 'pending' &&
+        incoming().userA == existing().userA &&
+        incoming().userB == existing().userB &&
+        incoming().requesterUid == existing().requesterUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (
+          (incoming().status == 'accepted' && request.auth.uid != existing().requesterUid) ||
+          incoming().status == 'declined'
+        );
+      allow delete: if isValidId(friendshipId) && isFriendshipParticipant(existing());
+    }
+
+    // Private Friend Chats (requires accepted friendship) & Append-Only Messages
+    match /friend_chats/{chatId} {
+      allow get: if isValidId(chatId) && isFriendshipParticipant(existing());
+      allow list: if isVerifiedUser() && (resource.data.userA == request.auth.uid || resource.data.userB == request.auth.uid);
+      allow create: if isValidId(chatId) &&
+        isVerifiedUser() &&
+        isValidFriendChat(incoming(), chatId) &&
+        isFriendshipParticipant(incoming()) &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/friendships/$(chatId)) &&
+        get(/databases/$(database)/documents/friendships/$(chatId)).data.status == 'accepted';
+      allow update: if isValidId(chatId) &&
+        isVerifiedUser() &&
+        isFriendshipParticipant(existing()) &&
+        isValidFriendChat(incoming(), chatId) &&
+        incoming().chatId == existing().chatId &&
+        incoming().userA == existing().userA &&
+        incoming().userB == existing().userB &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderUid', 'updatedAt']);
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get: if isValidId(chatId) &&
+          isValidId(messageId) &&
+          isFriendshipParticipant(get(/databases/$(database)/documents/friend_chats/$(chatId)).data);
+        allow list: if isVerifiedUser() &&
+          resource.data.senderUid is string &&
+          isFriendshipParticipant(get(/databases/$(database)/documents/friend_chats/$(chatId)).data);
+        allow create: if isValidId(chatId) &&
+          isValidId(messageId) &&
+          isVerifiedUser() &&
+          isValidFriendChatMessage(incoming(), messageId) &&
+          incoming().createdAt == request.time &&
+          isFriendshipParticipant(get(/databases/$(database)/documents/friend_chats/$(chatId)).data) &&
+          getAfter(/databases/$(database)/documents/friend_chats/$(chatId)).data.updatedAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // Friendly Challenges between Friends (untimed, realtime, 1d/7d/14d max)
+    match /friend_challenges/{challengeId} {
+      allow get: if isValidId(challengeId) &&
+        isVerifiedUser() &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isVerifiedUser() &&
+        (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isValidId(challengeId) &&
+        isVerifiedUser() &&
+        isValidFriendChallenge(incoming(), challengeId) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().matchId == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(challengeId) &&
+        isVerifiedUser() &&
+        isValidFriendChallenge(incoming(), challengeId) &&
+        existing().status == 'pending' &&
+        incoming().challengeId == existing().challengeId &&
+        incoming().fromUid == existing().fromUid &&
+        incoming().toUid == existing().toUid &&
+        incoming().timed == existing().timed &&
+        incoming().timeSeconds == existing().timeSeconds &&
+        incoming().incrementSecs == existing().incrementSecs &&
+        incoming().daysPerMove == existing().daysPerMove &&
+        incoming().colorChoice == existing().colorChoice &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().toUid == request.auth.uid &&
+            incoming().status == 'accepted' &&
+            isValidId(incoming().matchId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'matchId', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/online_matches/$(incoming().matchId))
+          ) ||
+          (
+            existing().toUid == request.auth.uid &&
+            incoming().status == 'declined' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            existing().fromUid == request.auth.uid &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(challengeId) &&
+        isVerifiedUser() &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
     }
   }
 }

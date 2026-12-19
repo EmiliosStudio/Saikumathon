@@ -23,6 +23,7 @@
         "losses": { "type": "integer" },
         "draws": { "type": "integer" },
         "completedChallenges": { "type": "array" },
+        "hideLeaderboardName": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -83,6 +84,7 @@
         "elo": { "type": "integer" },
         "wins": { "type": "integer" },
         "xp": { "type": "integer" },
+        "hideName": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "username", "avatarUrl", "elo", "wins", "xp", "updatedAt"]
@@ -195,6 +197,117 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["moveIndex", "playerUid", "color", "fromRow", "fromCol", "toRow", "toCol", "createdAt"]
+    },
+    "ContactFormConfig": {
+      "title": "ContactFormConfig",
+      "description": "Public non-PII configuration storing the embedded Google Form URL for feedback and bug reports.",
+      "type": "object",
+      "properties": {
+        "formId": { "type": "string", "minLength": 6, "maxLength": 120, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "embedUrl": { "type": "string", "maxLength": 256, "pattern": "^https://docs\\.google\\.com/forms/d/(?:e/)?[a-zA-Z0-9_-]{6,120}/viewform\\?embedded=true$" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["formId", "embedUrl", "updatedByUid", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Bidirectional friendship or pending friend request between two verified users.",
+      "type": "object",
+      "properties": {
+        "friendshipId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "userA": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userB": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "nameA": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "nameB": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "avatarA": { "type": "string", "maxLength": 80000 },
+        "avatarB": { "type": "string", "maxLength": 80000 },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "friendshipId",
+        "userA",
+        "userB",
+        "nameA",
+        "nameB",
+        "avatarA",
+        "avatarB",
+        "requesterUid",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FriendChat": {
+      "title": "FriendChat",
+      "description": "Private chat thread metadata between two accepted friends.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "userA": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userB": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastMessage": { "type": "string", "maxLength": 500 },
+        "lastSenderUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "userA", "userB", "lastMessage", "lastSenderUid", "updatedAt"]
+    },
+    "FriendChatMessage": {
+      "title": "FriendChatMessage",
+      "description": "Immutable message inside a private friend chat.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "senderUid", "senderName", "text", "createdAt"]
+    },
+    "FriendChallenge": {
+      "title": "FriendChallenge",
+      "description": "Friendly match invitation between friends with realtime or 1/7/14-day correspondence controls.",
+      "type": "object",
+      "properties": {
+        "challengeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromName": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "toName": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "fromAvatar": { "type": "string", "maxLength": 80000 },
+        "toAvatar": { "type": "string", "maxLength": 80000 },
+        "timed": { "type": "boolean" },
+        "timeSeconds": { "type": "integer" },
+        "incrementSecs": { "type": "integer" },
+        "daysPerMove": { "type": "integer" },
+        "colorChoice": { "type": "string", "enum": ["random", "blanca", "negra"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "cancelled"] },
+        "matchId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "challengeId",
+        "fromUid",
+        "toUid",
+        "fromName",
+        "toName",
+        "fromAvatar",
+        "toAvatar",
+        "timed",
+        "timeSeconds",
+        "incrementSecs",
+        "daysPerMove",
+        "colorChoice",
+        "status",
+        "matchId",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -229,6 +342,26 @@
     "/online_matches/{matchId}/moves/{moveIndex}": {
       "schema": { "$ref": "#/entities/OnlineMove" },
       "description": "Append-only move history subcollection for deterministic 10x10 board replay."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/ContactFormConfig" },
+      "description": "Public non-PII app settings document (contact_form embed URL)."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Friend requests and accepted friendships gated strictly to participants."
+    },
+    "/friend_chats/{chatId}": {
+      "schema": { "$ref": "#/entities/FriendChat" },
+      "description": "Private chat thread metadata for accepted friends."
+    },
+    "/friend_chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/FriendChatMessage" },
+      "description": "Append-only chat messages gated by parent friend_chats membership."
+    },
+    "/friend_challenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/FriendChallenge" },
+      "description": "Friendly game invitations supporting untimed, realtime, and 1d/7d/14d correspondence controls."
     }
   }
 }

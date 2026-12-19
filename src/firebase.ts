@@ -36,12 +36,50 @@ import firebaseConfig from '../firebase-applet-config.json';
 import type { UserProfile } from './components/AuthModal.tsx';
 import { applyMove, createInitialGameState } from './engine/saikumathon.ts';
 import type { GameState, PieceColor } from './engine/saikumathon.ts';
+import type { ContactFormConfig } from './utils/googleForms.ts';
 
 export const firebaseApp = initializeApp(firebaseConfig);
 export const auth = getAuth(firebaseApp);
 export const db = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Separate least-privilege provider used only when creating/configuring the Google Form
+export const FORMS_SCOPES = ['https://www.googleapis.com/auth/forms.body'] as const;
+const googleFormsProvider = new GoogleAuthProvider();
+for (const scope of FORMS_SCOPES) {
+  googleFormsProvider.addScope(scope);
+}
+googleFormsProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage)
+let cachedFormsAccessToken: string | null = null;
+
+export function getCachedFormsAccessToken(): string | null {
+  return cachedFormsAccessToken;
+}
+
+export function clearCachedFormsAccessToken(): void {
+  cachedFormsAccessToken = null;
+}
+
+export async function signInForGoogleForms(): Promise<{ accessToken: string; uid: string }> {
+  const result = await signInWithPopup(auth, googleFormsProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (!credential?.accessToken) {
+    throw new Error('NO_FORMS_ACCESS_TOKEN');
+  }
+  cachedFormsAccessToken = credential.accessToken;
+  return { accessToken: cachedFormsAccessToken, uid: result.user.uid };
+}
+
+if (typeof window !== 'undefined') {
+  onAuthStateChanged(auth, (fbUser) => {
+    if (!fbUser) {
+      cachedFormsAccessToken = null;
+    }
+  });
+}
 
 export function isFirebaseUserReady(
   fbUser: { isAnonymous?: boolean } | null | undefined
@@ -257,22 +295,25 @@ export async function syncVerifiedUserToFirestore(profile: UserProfile): Promise
         wins: Math.max(0, Math.round(profile.wins)),
         losses: Math.max(0, Math.round(profile.losses)),
         draws: Math.max(0, Math.round(profile.draws)),
-        completedChallenges: profile.completedChallenges.slice(0, 50),
+        completedChallenges: profile.completedChallenges.slice(-50),
+        hideLeaderboardName: Boolean(profile.hideLeaderboardName),
         ...(hasExisting ? {} : { createdAt: serverTimestamp() }),
         updatedAt: serverTimestamp(),
       },
       { merge: true }
     );
 
+    const hideName = Boolean(profile.hideLeaderboardName);
     await setDoc(
       doc(db, 'leaderboard', uid),
       {
         uid,
-        username: safeUsername,
+        username: hideName ? 'Anonimo' : safeUsername,
         avatarUrl: safeAvatar,
         elo: Math.max(100, Math.min(5000, Math.round(profile.elo))),
         wins: Math.max(0, Math.round(profile.wins)),
         xp: Math.max(0, Math.round(profile.xp)),
+        hideName,
         updatedAt: serverTimestamp(),
       },
       { merge: true }
@@ -353,6 +394,7 @@ export async function loadUserProfileFromFirestore(uid: string): Promise<UserPro
       completedChallenges: Array.isArray(data.completedChallenges)
         ? data.completedChallenges.map(String)
         : [],
+      hideLeaderboardName: Boolean(data.hideLeaderboardName),
       firebaseUid: uid,
     };
   } catch {
@@ -361,7 +403,14 @@ export async function loadUserProfileFromFirestore(uid: string): Promise<UserPro
 }
 
 export async function fetchLeaderboardFromFirestore(): Promise<
-  Array<{ username: string; avatarUrl?: string; elo: number; wins: number; xp: number }>
+  Array<{
+    username: string;
+    avatarUrl?: string;
+    elo: number;
+    wins: number;
+    xp: number;
+    hideName?: boolean;
+  }>
 > {
   if (!auth.currentUser) return [];
   try {
@@ -369,12 +418,15 @@ export async function fetchLeaderboardFromFirestore(): Promise<
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();
+      const rawName = String(data.username || 'Player');
+      const hideName = Boolean(data.hideName || rawName === 'Anonimo');
       return {
-        username: String(data.username || 'Player'),
+        username: hideName ? 'Anonimo' : rawName,
         avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : './assets/blanca-perro.png',
         elo: Number(data.elo ?? 1200),
         wins: Number(data.wins ?? 0),
         xp: Number(data.xp ?? 0),
+        hideName,
       };
     });
   } catch {
@@ -778,6 +830,7 @@ export interface FirestoreSyncedMatchSnapshot {
   state: GameState;
   timers: { blanca: number; negra: number };
   timed: boolean;
+  timeSeconds: number;
   incrementSecs: number;
   players: {
     blanca: { name: string; elo: number; uid: string };
@@ -848,6 +901,7 @@ export function subscribeFirestoreMatch(
         negra: Number(latestMeta.negraRemaining ?? 0),
       },
       timed: Boolean(latestMeta.timed),
+      timeSeconds: Number(latestMeta.timeSeconds ?? 0),
       incrementSecs: Number(latestMeta.incrementSecs ?? 0),
       players: {
         blanca: {
@@ -937,8 +991,8 @@ export async function submitFirestoreMove(params: {
   batch.update(matchRef, {
     turn: params.nextTurn,
     moveCount: params.moveIndex + 1,
-    blancaRemaining: Math.max(0, Math.min(7200, Math.round(params.blancaRemaining))),
-    negraRemaining: Math.max(0, Math.min(7200, Math.round(params.negraRemaining))),
+    blancaRemaining: Math.max(0, Math.min(1209600, Math.round(params.blancaRemaining))),
+    negraRemaining: Math.max(0, Math.min(1209600, Math.round(params.negraRemaining))),
     status: params.nextStatus,
     winnerColor: params.winnerColor || '',
     updatedAt: serverTimestamp(),
@@ -965,12 +1019,52 @@ export async function finishFirestoreMatch(params: {
     await updateDoc(doc(db, 'online_matches', params.matchId), {
       status: params.status,
       winnerColor: params.winnerColor || '',
-      blancaRemaining: Math.max(0, Math.min(7200, Math.round(params.blancaRemaining))),
-      negraRemaining: Math.max(0, Math.min(7200, Math.round(params.negraRemaining))),
+      blancaRemaining: Math.max(0, Math.min(1209600, Math.round(params.blancaRemaining))),
+      negraRemaining: Math.max(0, Math.min(1209600, Math.round(params.negraRemaining))),
       updatedAt: serverTimestamp(),
     });
   } catch {
     // Match may already be finalized
+  }
+}
+
+export async function fetchContactFormConfigFromFirestore(): Promise<ContactFormConfig | null> {
+  try {
+    const snap = await getDoc(doc(db, 'app_config', 'contact_form'));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    if (typeof d.formId === 'string' && typeof d.embedUrl === 'string') {
+      return {
+        formId: d.formId,
+        embedUrl: d.embedUrl,
+        updatedByUid: typeof d.updatedByUid === 'string' ? d.updatedByUid : '',
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveContactFormConfigToFirestore(
+  config: { formId: string; embedUrl: string }
+): Promise<boolean> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.isAnonymous) return false;
+  const path = 'app_config/contact_form';
+  try {
+    await setDoc(doc(db, 'app_config', 'contact_form'), {
+      formId: config.formId,
+      embedUrl: config.embedUrl,
+      updatedByUid: currentUser.uid,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('Missing or insufficient permissions')) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
+    return false;
   }
 }
 
