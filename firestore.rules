@@ -710,7 +710,18 @@ service cloud.firestore {
 
     // Friend Requests & Accepted Friendships (strictly participant-only)
     match /friendships/{friendshipId} {
-      allow get: if isValidId(friendshipId) && isFriendshipParticipant(existing());
+      allow get: if isValidId(friendshipId) &&
+        isVerifiedUser() &&
+        (
+          (resource != null && isFriendshipParticipant(existing())) ||
+          (
+            resource == null &&
+            (
+              friendshipId.matches('^' + request.auth.uid + '_.*$') ||
+              friendshipId.matches('^.*_' + request.auth.uid + '$')
+            )
+          )
+        );
       allow list: if isVerifiedUser() && (resource.data.userA == request.auth.uid || resource.data.userB == request.auth.uid);
       allow create: if isValidId(friendshipId) &&
         isVerifiedUser() &&
@@ -739,7 +750,17 @@ service cloud.firestore {
 
     // Private Friend Chats (requires accepted friendship) & Append-Only Messages
     match /friend_chats/{chatId} {
-      allow get: if isValidId(chatId) && isFriendshipParticipant(existing());
+      allow get: if isValidId(chatId) &&
+        isVerifiedUser() &&
+        (
+          (resource != null && isFriendshipParticipant(existing())) ||
+          (
+            resource == null &&
+            exists(/databases/$(database)/documents/friendships/$(chatId)) &&
+            isFriendshipParticipant(get(/databases/$(database)/documents/friendships/$(chatId)).data) &&
+            get(/databases/$(database)/documents/friendships/$(chatId)).data.status == 'accepted'
+          )
+        );
       allow list: if isVerifiedUser() && (resource.data.userA == request.auth.uid || resource.data.userB == request.auth.uid);
       allow create: if isValidId(chatId) &&
         isVerifiedUser() &&
@@ -762,16 +783,23 @@ service cloud.firestore {
       match /messages/{messageId} {
         allow get: if isValidId(chatId) &&
           isValidId(messageId) &&
-          isFriendshipParticipant(get(/databases/$(database)/documents/friend_chats/$(chatId)).data);
-        allow list: if isVerifiedUser() &&
-          resource.data.senderUid is string &&
-          isFriendshipParticipant(get(/databases/$(database)/documents/friend_chats/$(chatId)).data);
+          isVerifiedUser() &&
+          exists(/databases/$(database)/documents/friendships/$(chatId)) &&
+          isFriendshipParticipant(get(/databases/$(database)/documents/friendships/$(chatId)).data) &&
+          get(/databases/$(database)/documents/friendships/$(chatId)).data.status == 'accepted';
+        allow list: if isValidId(chatId) &&
+          isVerifiedUser() &&
+          exists(/databases/$(database)/documents/friendships/$(chatId)) &&
+          isFriendshipParticipant(get(/databases/$(database)/documents/friendships/$(chatId)).data) &&
+          get(/databases/$(database)/documents/friendships/$(chatId)).data.status == 'accepted';
         allow create: if isValidId(chatId) &&
           isValidId(messageId) &&
           isVerifiedUser() &&
           isValidFriendChatMessage(incoming(), messageId) &&
           incoming().createdAt == request.time &&
-          isFriendshipParticipant(get(/databases/$(database)/documents/friend_chats/$(chatId)).data) &&
+          exists(/databases/$(database)/documents/friendships/$(chatId)) &&
+          get(/databases/$(database)/documents/friendships/$(chatId)).data.status == 'accepted' &&
+          isFriendshipParticipant(getAfter(/databases/$(database)/documents/friend_chats/$(chatId)).data) &&
           getAfter(/databases/$(database)/documents/friend_chats/$(chatId)).data.updatedAt == request.time;
         allow update: if false;
         allow delete: if false;

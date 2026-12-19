@@ -111,11 +111,23 @@ export async function sendFriendRequestByUsername(options: {
   if (!me || me.isAnonymous) {
     return { ok: false, error: 'auth' };
   }
-  const cleanTarget = options.targetUsername.trim().toLowerCase();
+  const normalizedInput = options.targetUsername
+    .trim()
+    .replace(/\s+/g, '_')
+    .replace(/[^a-zA-Z0-9_\-.]/g, '')
+    .toLowerCase();
+  const cleanTarget = normalizedInput;
   if (!/^[a-z0-9_\-.]{3,24}$/.test(cleanTarget)) {
     return { ok: false, error: 'invalid_username' };
   }
-  const lookupSnap = await getDoc(doc(db, 'usernames', cleanTarget));
+
+  let lookupSnap;
+  try {
+    lookupSnap = await getDoc(doc(db, 'usernames', cleanTarget));
+  } catch (err) {
+    console.error('Friend username lookup failed:', err);
+    return { ok: false, error: 'permission' };
+  }
   if (!lookupSnap.exists()) {
     return { ok: false, error: 'not_found' };
   }
@@ -133,31 +145,36 @@ export async function sendFriendRequestByUsername(options: {
 
   const friendshipId = makePairId(me.uid, targetUid);
   const ref = doc(db, 'friendships', friendshipId);
-  const existing = await getDoc(ref).catch(() => null);
-  if (existing && existing.exists()) {
-    const st = String(existing.data().status || '');
-    if (st === 'accepted') return { ok: false, error: 'already_friends' };
-    if (st === 'pending') return { ok: false, error: 'already_pending' };
-    await deleteDoc(ref).catch(() => undefined);
+  try {
+    const existing = await getDoc(ref).catch(() => null);
+    if (existing && existing.exists()) {
+      const st = String(existing.data().status || '');
+      if (st === 'accepted') return { ok: false, error: 'already_friends' };
+      if (st === 'pending') return { ok: false, error: 'already_pending' };
+      await deleteDoc(ref);
+    }
+
+    const myName = sanitizeValidUsername(options.myUsername, me.uid);
+    const myAv = safeAvatar(options.myAvatar);
+    const meIsA = me.uid < targetUid;
+
+    await setDoc(ref, {
+      friendshipId,
+      userA: meIsA ? me.uid : targetUid,
+      userB: meIsA ? targetUid : me.uid,
+      nameA: meIsA ? myName : targetName,
+      nameB: meIsA ? targetName : myName,
+      avatarA: meIsA ? myAv : targetAvatar,
+      avatarB: meIsA ? targetAvatar : myAv,
+      requesterUid: me.uid,
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.error('Could not create friend request:', err);
+    return { ok: false, error: 'permission' };
   }
-
-  const myName = sanitizeValidUsername(options.myUsername, me.uid);
-  const myAv = safeAvatar(options.myAvatar);
-  const meIsA = me.uid < targetUid;
-
-  await setDoc(ref, {
-    friendshipId,
-    userA: meIsA ? me.uid : targetUid,
-    userB: meIsA ? targetUid : me.uid,
-    nameA: meIsA ? myName : targetName,
-    nameB: meIsA ? targetName : myName,
-    avatarA: meIsA ? myAv : targetAvatar,
-    avatarB: meIsA ? targetAvatar : myAv,
-    requesterUid: me.uid,
-    status: 'pending',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
 
   return { ok: true, friendName: targetName };
 }
@@ -180,7 +197,8 @@ export async function respondFriendRequest(
 }
 
 export function subscribeFriendships(
-  onUpdate: (friendships: FriendshipRecord[]) => void
+  onUpdate: (friendships: FriendshipRecord[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const me = auth.currentUser;
   if (!me || me.isAnonymous) {
@@ -218,7 +236,10 @@ export function subscribeFriendships(
       snap.forEach((docSnap) => mapA.set(docSnap.id, toRecord(docSnap.data(), docSnap.id)));
       emit();
     },
-    () => undefined
+    (err) => {
+      console.error('subscribeFriendships (A) error:', err);
+      onError?.(err);
+    }
   );
   const unsubB = onSnapshot(
     query(collection(db, 'friendships'), where('userB', '==', me.uid), limit(50)),
@@ -227,7 +248,10 @@ export function subscribeFriendships(
       snap.forEach((docSnap) => mapB.set(docSnap.id, toRecord(docSnap.data(), docSnap.id)));
       emit();
     },
-    () => undefined
+    (err) => {
+      console.error('subscribeFriendships (B) error:', err);
+      onError?.(err);
+    }
   );
 
   return () => {
@@ -236,7 +260,10 @@ export function subscribeFriendships(
   };
 }
 
-export function subscribeOnlineFriendUids(onUpdate: (uids: Set<string>) => void): () => void {
+export function subscribeOnlineFriendUids(
+  onUpdate: (uids: Set<string>) => void,
+  onError?: (err: unknown) => void
+): () => void {
   const me = auth.currentUser;
   if (!me || me.isAnonymous) {
     onUpdate(new Set());
@@ -254,13 +281,17 @@ export function subscribeOnlineFriendUids(onUpdate: (uids: Set<string>) => void)
       });
       onUpdate(online);
     },
-    () => undefined
+    (err) => {
+      console.error('subscribeOnlineFriendUids error:', err);
+      onError?.(err);
+    }
   );
 }
 
 export function subscribeFriendChat(
   friendUid: string,
-  onMessages: (messages: FriendChatMessageRecord[]) => void
+  onMessages: (messages: FriendChatMessageRecord[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const me = auth.currentUser;
   if (!me || me.isAnonymous || !friendUid) {
@@ -287,7 +318,11 @@ export function subscribeFriendChat(
       });
       onMessages(msgs);
     },
-    () => onMessages([])
+    (err) => {
+      console.error('subscribeFriendChat error:', err);
+      onError?.(err);
+      onMessages([]);
+    }
   );
 }
 
@@ -297,7 +332,9 @@ export async function sendFriendChatMessage(options: {
   text: string;
 }): Promise<void> {
   const me = auth.currentUser;
-  if (!me || me.isAnonymous) return;
+  if (!me || me.isAnonymous) {
+    throw new Error('NOT_AUTHENTICATED');
+  }
   const cleanText = options.text.trim().slice(0, 500);
   if (!cleanText) return;
 
@@ -306,11 +343,11 @@ export async function sendFriendChatMessage(options: {
   const messageId = `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   const msgRef = doc(db, 'friend_chats', chatId, 'messages', messageId);
 
-  const chatSnap = await getDoc(chatRef).catch(() => null);
+  const chatSnap = await getDoc(chatRef);
   const meIsA = me.uid < options.friendUid;
   const batch = writeBatch(db);
 
-  if (!chatSnap || !chatSnap.exists()) {
+  if (!chatSnap.exists()) {
     batch.set(chatRef, {
       chatId,
       userA: meIsA ? me.uid : options.friendUid,
@@ -375,7 +412,8 @@ export async function sendFriendChallenge(options: {
 }
 
 export function subscribeFriendChallenges(
-  onUpdate: (challenges: FriendChallengeRecord[]) => void
+  onUpdate: (challenges: FriendChallengeRecord[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const me = auth.currentUser;
   if (!me || me.isAnonymous) {
@@ -417,7 +455,10 @@ export function subscribeFriendChallenges(
       snap.forEach((s) => mapFrom.set(s.id, toRecord(s.data(), s.id)));
       emit();
     },
-    () => undefined
+    (err) => {
+      console.error('subscribeFriendChallenges (from) error:', err);
+      onError?.(err);
+    }
   );
   const unsubTo = onSnapshot(
     query(collection(db, 'friend_challenges'), where('toUid', '==', me.uid), limit(40)),
@@ -426,7 +467,10 @@ export function subscribeFriendChallenges(
       snap.forEach((s) => mapTo.set(s.id, toRecord(s.data(), s.id)));
       emit();
     },
-    () => undefined
+    (err) => {
+      console.error('subscribeFriendChallenges (to) error:', err);
+      onError?.(err);
+    }
   );
 
   return () => {
@@ -517,7 +561,8 @@ export async function updateFriendChallengeStatus(
 }
 
 export function subscribeMyFriendlyMatches(
-  onUpdate: (matches: FriendlyMatchSummary[]) => void
+  onUpdate: (matches: FriendlyMatchSummary[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const me = auth.currentUser;
   if (!me || me.isAnonymous) {
@@ -562,7 +607,10 @@ export function subscribeMyFriendlyMatches(
       snap.forEach((s) => mapW.set(s.id, toSummary(s.data(), s.id)));
       emit();
     },
-    () => undefined
+    (err) => {
+      console.error('subscribeMyFriendlyMatches (W) error:', err);
+      onError?.(err);
+    }
   );
   const unsubB = onSnapshot(
     query(collection(db, 'online_matches'), where('negraUid', '==', me.uid), limit(30)),
@@ -571,7 +619,10 @@ export function subscribeMyFriendlyMatches(
       snap.forEach((s) => mapB.set(s.id, toSummary(s.data(), s.id)));
       emit();
     },
-    () => undefined
+    (err) => {
+      console.error('subscribeMyFriendlyMatches (B) error:', err);
+      onError?.(err);
+    }
   );
 
   return () => {

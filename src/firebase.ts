@@ -263,7 +263,6 @@ export async function syncVerifiedUserToFirestore(profile: UserProfile): Promise
   }
 
   const uid = currentUser.uid;
-  const userPath = `users/${uid}`;
   const safeUsername = sanitizeValidUsername(profile.username, uid);
   const usernameLower = safeUsername.toLowerCase();
   const safeAvatar =
@@ -302,7 +301,11 @@ export async function syncVerifiedUserToFirestore(profile: UserProfile): Promise
       },
       { merge: true }
     );
+  } catch (err) {
+    console.warn('Could not sync user profile:', err);
+  }
 
+  try {
     const hideName = Boolean(profile.hideLeaderboardName);
     await setDoc(
       doc(db, 'leaderboard', uid),
@@ -318,27 +321,28 @@ export async function syncVerifiedUserToFirestore(profile: UserProfile): Promise
       },
       { merge: true }
     );
+  } catch (err) {
+    console.warn('Could not sync leaderboard entry:', err);
+  }
 
-    const existingUnameSnap = await getDocFromServer(doc(db, 'usernames', usernameLower)).catch(
-      () => null
-    );
+  try {
+    const unameRef = doc(db, 'usernames', usernameLower);
+    const existingUnameSnap = await getDocFromServer(unameRef).catch(() => null);
     if (!existingUnameSnap || !existingUnameSnap.exists()) {
-      await setDoc(doc(db, 'usernames', usernameLower), {
+      await setDoc(unameRef, {
         uid,
         username: safeUsername,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      }).catch(() => undefined);
+      });
     } else if (existingUnameSnap.data()?.uid === uid && existingUnameSnap.data()?.username !== safeUsername) {
-      await updateDoc(doc(db, 'usernames', usernameLower), {
+      await updateDoc(unameRef, {
         username: safeUsername,
         updatedAt: serverTimestamp(),
-      }).catch(() => undefined);
+      });
     }
   } catch (err) {
-    if (err instanceof Error && err.message.includes('Missing or insufficient permissions')) {
-      handleFirestoreError(err, OperationType.WRITE, userPath);
-    }
+    console.warn('Could not sync username lookup:', err);
   }
 }
 
@@ -464,7 +468,9 @@ export function startFirestorePresence(
       username: safeName,
       elo: safeElo,
       lastSeen: serverTimestamp(),
-    }).catch(() => undefined);
+    }).catch((err) => {
+      console.warn('Could not publish online presence:', err);
+    });
   };
 
   publishPresence();
@@ -487,7 +493,9 @@ export function startFirestorePresence(
       activeOnline = Math.max(1, count);
       onCountsChange(activeOnline, activeQueue);
     },
-    () => undefined
+    (err) => {
+      console.warn('Online presence listener error:', err);
+    }
   );
 
   const queueQuery = query(
@@ -511,7 +519,9 @@ export function startFirestorePresence(
       activeQueue = count;
       onCountsChange(activeOnline, activeQueue);
     },
-    () => undefined
+    (err) => {
+      console.warn('Online queue listener error:', err);
+    }
   );
 
   const onPageHide = () => {
@@ -627,7 +637,7 @@ export function enterFirestoreMatchmaking(options: {
         ? Math.max(60, Math.min(7200, Math.round(oppData.timeSeconds || safeTime || 600)))
         : 0;
       const matchInc = matchTimed
-        ? Math.max(0, Math.min(30, Math.round(oppData.incrementSecs ?? safeInc ?? 0)))
+        ? Math.max(0, Math.min(30, Math.round(oppData.timed ? oppData.incrementSecs : safeInc)))
         : 0;
 
       const blanca = blancaFirst
@@ -699,7 +709,11 @@ export function enterFirestoreMatchmaking(options: {
 
       await deliverMatch(matchId, myColor);
       return true;
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg !== 'OPPONENT_UNAVAILABLE' && msg !== 'SELF_ALREADY_MATCHED') {
+        console.warn('Matchmaking claim failed:', err);
+      }
       matchingInFlight = false;
       return false;
     }
@@ -739,6 +753,8 @@ export function enterFirestoreMatchmaking(options: {
       }
 
       if (disposed) return;
+      // Delete any stale queue document first so setDoc is guaranteed to be a clean create.
+      await deleteDoc(myQueueRef).catch(() => undefined);
       await setDoc(myQueueRef, {
         sessionId,
         uid,
@@ -763,7 +779,10 @@ export function enterFirestoreMatchmaking(options: {
             deliverMatch(d.matchId);
           }
         },
-        (err) => options.onError?.(err)
+        (err) => {
+          console.error('Matchmaking self listener error:', err);
+          options.onError?.(err);
+        }
       );
 
       unsubPool = onSnapshot(
@@ -797,7 +816,10 @@ export function enterFirestoreMatchmaking(options: {
             }
           }
         },
-        () => undefined
+        (err) => {
+          console.error('Matchmaking pool listener error:', err);
+          options.onError?.(err);
+        }
       );
 
       heartbeatTimer = setInterval(() => {
@@ -814,10 +836,14 @@ export function enterFirestoreMatchmaking(options: {
         if (!disposed && !matchedDelivered) {
           options.onNoPlayersYet();
         }
-      }, 2200);
+      }, 10_000);
     } catch (err) {
-      options.onError?.(err);
-      options.onNoPlayersYet();
+      console.error('Failed to enter matchmaking queue:', err);
+      if (options.onError) {
+        options.onError(err);
+      } else {
+        options.onNoPlayersYet();
+      }
     }
   })();
 

@@ -4,6 +4,7 @@ import {
   CalendarClock,
   Check,
   Clock,
+  Copy,
   Flag,
   Infinity as InfinityIcon,
   MessageCircle,
@@ -26,8 +27,10 @@ import {
   auth,
   finishFirestoreMatch,
   getOnlineTabSessionId,
+  sanitizeValidUsername,
   submitFirestoreMove,
   subscribeFirestoreMatch,
+  syncVerifiedUserToFirestore,
 } from '../firebase.ts';
 import {
   acceptFriendChallenge,
@@ -99,10 +102,13 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
     auth.currentUser?.email?.split('@')[0] ||
     'Player';
   const myAvatar = user?.avatarUrl || auth.currentUser?.photoURL || './assets/blanca-perro.png';
+  const mySearchHandle = sanitizeValidUsername(myUsername, myUid);
 
   const [connecting, setConnecting] = useState(false);
   const [leftTab, setLeftTab] = useState<LeftTab>('friends');
   const [rightMode, setRightMode] = useState<RightPanelMode>({ kind: 'empty' });
+  const [actionError, setActionError] = useState<string>('');
+  const [handleCopied, setHandleCopied] = useState(false);
 
   // Live Firestore collections
   const [friendships, setFriendships] = useState<FriendshipRecord[]>([]);
@@ -156,6 +162,34 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
   const prevMoveCountRef = useRef(0);
   const recordedMatchIdsRef = useRef<Set<string>>(new Set());
 
+  // Ensure current user's searchable username doc exists whenever visiting Friends
+  useEffect(() => {
+    if (!firebaseVerified || !myUid) return;
+    const baseProfile: UserProfile = user ?? {
+      id: myUid,
+      username: myUsername,
+      email: auth.currentUser?.email || '',
+      avatarUrl: myAvatar,
+      elo: 1200,
+      coins: 100,
+      xp: 0,
+      streak: 0,
+      previousStreak: 0,
+      streakFreezes: 0,
+      hintCredits: 2,
+      undoTokens: 1,
+      lastDailyDate: null,
+      wins: 0,
+      losses: 0,
+      draws: 0,
+      completedLessons: [],
+      completedChallenges: [],
+      hideLeaderboardName: false,
+      firebaseUid: myUid,
+    };
+    syncVerifiedUserToFirestore(baseProfile).catch(() => undefined);
+  }, [firebaseVerified, myUid, user?.username, myUsername, myAvatar]);
+
   // Subscribe to friendships, online presence, challenges, and matches
   useEffect(() => {
     if (!firebaseVerified) {
@@ -163,19 +197,28 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
       setOnlineUids(new Set());
       setChallenges([]);
       setMatches([]);
+      setActionError('');
       return;
     }
-    const u1 = subscribeFriendships(setFriendships);
-    const u2 = subscribeOnlineFriendUids(setOnlineUids);
-    const u3 = subscribeFriendChallenges(setChallenges);
-    const u4 = subscribeMyFriendlyMatches(setMatches);
+    const handleErr = (err: unknown) => {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('permission')) {
+        setActionError(t.errPermission);
+      } else {
+        setActionError(t.errGeneric);
+      }
+    };
+    const u1 = subscribeFriendships(setFriendships, handleErr);
+    const u2 = subscribeOnlineFriendUids(setOnlineUids, handleErr);
+    const u3 = subscribeFriendChallenges(setChallenges, handleErr);
+    const u4 = subscribeMyFriendlyMatches(setMatches, handleErr);
     return () => {
       u1();
       u2();
       u3();
       u4();
     };
-  }, [firebaseVerified]);
+  }, [firebaseVerified, t.errPermission, t.errGeneric]);
 
   // Subscribe to active chat thread
   useEffect(() => {
@@ -183,11 +226,18 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
       setMessages([]);
       return;
     }
-    const unsub = subscribeFriendChat(rightMode.friendUid, (msgs) => {
-      setMessages(msgs);
-    });
+    const unsub = subscribeFriendChat(
+      rightMode.friendUid,
+      (msgs) => {
+        setMessages(msgs);
+      },
+      (err) => {
+        const msg = err instanceof Error ? err.message : '';
+        setActionError(msg.toLowerCase().includes('permission') ? t.errPermission : t.errGeneric);
+      }
+    );
     return () => unsub();
-  }, [firebaseVerified, rightMode]);
+  }, [firebaseVerified, rightMode, t.errPermission, t.errGeneric]);
 
   useEffect(() => {
     if (rightMode.kind === 'chat') {
@@ -257,6 +307,9 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
       } else {
         setMatchOverMsg(null);
       }
+    }, (err) => {
+      console.error('Friendly match listener error:', err);
+      setActionError(t.errGeneric);
     });
 
     return () => unsub();
@@ -364,6 +417,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
           self: t.errSelf,
           already_friends: t.errAlreadyFriends,
           already_pending: t.errAlreadyPending,
+          permission: t.errPermission,
         };
         setAddFeedback({ kind: 'err', text: errMap[res.error] || t.errGeneric });
       }
@@ -374,18 +428,61 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
     }
   };
 
+  const handleRespondFriendRequest = async (
+    req: FriendshipRecord,
+    action: 'accept' | 'decline' | 'remove'
+  ) => {
+    setActionError('');
+    try {
+      await respondFriendRequest(req, action);
+    } catch (err) {
+      console.error('respondFriendRequest error:', err);
+      setActionError(t.errPermission);
+    }
+  };
+
+  const handleUpdateChallengeStatus = async (
+    challengeId: string,
+    status: 'declined' | 'cancelled'
+  ) => {
+    setActionError('');
+    try {
+      await updateFriendChallengeStatus(challengeId, status);
+    } catch (err) {
+      console.error('updateFriendChallengeStatus error:', err);
+      setActionError(t.errGeneric);
+    }
+  };
+
+  const handleCopyHandle = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(mySearchHandle);
+        setHandleCopied(true);
+        setTimeout(() => setHandleCopied(false), 1800);
+      }
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if (rightMode.kind !== 'chat' || !chatDraft.trim() || chatBusy) return;
     const text = chatDraft.trim();
     setChatDraft('');
     setChatBusy(true);
+    setActionError('');
     try {
       await sendFriendChatMessage({
         friendUid: rightMode.friendUid,
         myUsername,
         text,
       });
+    } catch (err) {
+      console.error('sendFriendChatMessage error:', err);
+      setChatDraft(text);
+      setActionError(t.errChatSend);
     } finally {
       setChatBusy(false);
     }
@@ -396,6 +493,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
     if (rightMode.kind !== 'challenge' || challengeBusy) return;
     setChallengeBusy(true);
     setChallengeNotice('');
+    setActionError('');
     try {
       const customMinVal = Number(rtCustomMin);
       const safeRtSeconds =
@@ -431,19 +529,24 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
       });
       setChallengeNotice(t.challengeSent(rightMode.friendName));
       setLeftTab('challenges');
+    } catch (err) {
+      console.error('sendFriendChallenge error:', err);
+      setActionError(t.errGeneric);
     } finally {
       setChallengeBusy(false);
     }
   };
 
   const handleAcceptChallenge = async (ch: FriendChallengeRecord) => {
+    setActionError('');
     try {
       const matchId = await acceptFriendChallenge(ch);
       playGameSound('empezar');
       setLeftTab('matches');
       setRightMode({ kind: 'match', matchId });
-    } catch {
-      // Challenge may have been cancelled
+    } catch (err) {
+      console.error('acceptFriendChallenge error:', err);
+      setActionError(t.errGeneric);
     }
   };
 
@@ -451,6 +554,8 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
     if (rightMode.kind !== 'match' || matchStatus !== 'playing' || matchState.currentPlayer !== matchMyColor) {
       return;
     }
+    const prevState = matchState;
+    const prevTimers = matchTimers;
     const moveIndex = matchState.history.length;
     const res = applyMove(matchState, fromRow, fromCol, toRow, toCol);
     if (!res.valid) {
@@ -475,10 +580,11 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
           ? 'stalemate'
           : 'playing';
 
+    setActionError('');
     setMatchState(res.nextState);
     setMatchTimers(nextTimers);
 
-    await submitFirestoreMove({
+    const ok = await submitFirestoreMove({
       matchId: rightMode.matchId,
       moveIndex,
       color: matchMyColor,
@@ -492,18 +598,30 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
       blancaRemaining: nextTimers.blanca,
       negraRemaining: nextTimers.negra,
     });
+    if (!ok) {
+      setMatchState(prevState);
+      setMatchTimers(prevTimers);
+      playGameSound('error');
+      setActionError(t.errMoveSend);
+    }
   };
 
   const handleResignMatch = async () => {
     if (rightMode.kind !== 'match') return;
     setConfirmResign(false);
-    await finishFirestoreMatch({
-      matchId: rightMode.matchId,
-      status: 'resign',
-      winnerColor: oppositeColor(matchMyColor),
-      blancaRemaining: matchTimers.blanca,
-      negraRemaining: matchTimers.negra,
-    });
+    setActionError('');
+    try {
+      await finishFirestoreMatch({
+        matchId: rightMode.matchId,
+        status: 'resign',
+        winnerColor: oppositeColor(matchMyColor),
+        blancaRemaining: matchTimers.blanca,
+        negraRemaining: matchTimers.negra,
+      });
+    } catch (err) {
+      console.error('finishFirestoreMatch error:', err);
+      setActionError(t.errGeneric);
+    }
   };
 
   const moveStrip = useMemo(
@@ -546,6 +664,23 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
           <p className="text-xs sm:text-sm text-neutral-400">{t.subheading}</p>
         </div>
       </div>
+
+      {actionError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-red-950/40 border border-red-500/40 text-xs text-red-200"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError('')}
+            className="p-1 rounded hover:bg-white/10 text-red-200 shrink-0"
+            aria-label="Close"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-4 min-h-[540px]">
         {/* Left Panel: Friends / Challenges / Matches */}
@@ -603,6 +738,28 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
             {/* TAB: FRIENDS */}
             {leftTab === 'friends' && (
               <>
+                <div className="p-2.5 rounded-xl bg-[#161410] border border-white/10 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase tracking-wider text-neutral-400 font-semibold">
+                      {t.yourHandleLabel}
+                    </p>
+                    <p
+                      data-testid="my-friends-handle"
+                      className="text-xs font-mono-num font-bold text-[#d4a843] truncate"
+                    >
+                      {mySearchHandle}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyHandle}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#25221b] hover:bg-[#3d3a28] border border-white/10 text-[11px] font-semibold text-neutral-200 shrink-0"
+                  >
+                    <Copy className="w-3 h-3 text-[#d4a843]" />
+                    <span>{handleCopied ? t.copiedHandle : t.copyHandleBtn}</span>
+                  </button>
+                </div>
+
                 <form onSubmit={handleAddFriend} className="space-y-2">
                   <label className="text-[11px] uppercase tracking-wider text-neutral-400 font-semibold block">
                     {t.addLabel}
@@ -661,7 +818,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                           <div className="flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
-                              onClick={() => respondFriendRequest(req, 'accept')}
+                              onClick={() => void handleRespondFriendRequest(req, 'accept')}
                               className="p-1.5 rounded-lg bg-[#d4a843] text-[#121212] hover:bg-[#e0b653]"
                               aria-label={t.acceptBtn}
                             >
@@ -669,7 +826,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => respondFriendRequest(req, 'decline')}
+                              onClick={() => void handleRespondFriendRequest(req, 'decline')}
                               className="p-1.5 rounded-lg bg-[#161410] border border-white/10 text-neutral-300 hover:text-white"
                               aria-label={t.declineBtn}
                             >
@@ -710,7 +867,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                           </div>
                           <button
                             type="button"
-                            onClick={() => respondFriendRequest(req, 'remove')}
+                            onClick={() => void handleRespondFriendRequest(req, 'remove')}
                             className="px-2 py-1 rounded text-[11px] text-neutral-400 hover:text-red-300"
                           >
                             {t.cancelBtn}
@@ -789,7 +946,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                                   type="button"
                                   onClick={() => {
                                     setPendingRemoveId(null);
-                                    respondFriendRequest(f, 'remove');
+                                    void handleRespondFriendRequest(f, 'remove');
                                   }}
                                   className="px-2 py-1 rounded bg-red-600/80 text-white font-semibold"
                                 >
@@ -889,7 +1046,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => updateFriendChallengeStatus(ch.challengeId, 'declined')}
+                            onClick={() => void handleUpdateChallengeStatus(ch.challengeId, 'declined')}
                             className="py-1.5 rounded-lg bg-[#161410] border border-white/10 text-xs text-neutral-300 hover:text-white"
                           >
                             {t.declineBtn}
@@ -921,7 +1078,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                         {ch.status === 'pending' ? (
                           <button
                             type="button"
-                            onClick={() => updateFriendChallengeStatus(ch.challengeId, 'cancelled')}
+                            onClick={() => void handleUpdateChallengeStatus(ch.challengeId, 'cancelled')}
                             className="px-2.5 py-1 rounded-lg border border-white/10 text-[11px] text-neutral-300 hover:text-red-300 shrink-0"
                           >
                             {t.cancelBtn}

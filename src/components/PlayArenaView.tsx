@@ -120,6 +120,7 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
     negra: { name: string; elo: number };
   } | null>(null);
   const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const [onlineError, setOnlineError] = useState('');
 
   // Active match state (Local, Bot, or Online)
   const [activeType, setActiveType] = useState<'none' | 'local' | 'bot' | 'online'>('none');
@@ -454,20 +455,7 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
   };
 
   const startOnlineSearch = () => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      setOnlineTransport('ws');
-      setOnlinePhase('searching');
-      ws.send(
-        JSON.stringify({
-          type: 'find_match',
-          timeSeconds: timedMode ? timePerPlayer : 0,
-          incrementSecs: timedMode ? incrementSecs : 0,
-        })
-      );
-      return;
-    }
-
+    setOnlineError('');
     if (firebaseVerified) {
       cancelFirestoreQueueRef.current?.().catch(() => undefined);
       setOnlineTransport('firestore');
@@ -481,10 +469,23 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
         timed: timedMode,
         timeSeconds: timedMode ? timePerPlayer : 0,
         incrementSecs: timedMode ? incrementSecs : 0,
-        onWaiting: () => setOnlinePhase('searching'),
+        onWaiting: () => {
+          setOnlineError('');
+          setOnlinePhase('searching');
+        },
         onNoPlayersYet: () => setOnlinePhase('no_players'),
+        onError: (err) => {
+          console.error('Online matchmaking error:', err);
+          setOnlinePhase('idle');
+          setOnlineError(
+            lang === 'es'
+              ? 'No se pudo conectar con la sala online. Cierra sesión, vuelve a entrar e inténtalo de nuevo.'
+              : 'Could not connect to the online room. Sign out, sign in again, and retry.'
+          );
+        },
         onMatched: ({ matchId, myColor, mySessionId }) => {
           cancelFirestoreQueueRef.current = null;
+          setOnlineError('');
           setOnlineTransport('firestore');
           setOnlineSessionId(mySessionId);
           setOnlineRoomId(matchId);
@@ -507,12 +508,27 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
       return;
     }
 
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      setOnlineTransport('ws');
+      setOnlinePhase('searching');
+      ws.send(
+        JSON.stringify({
+          type: 'find_match',
+          timeSeconds: timedMode ? timePerPlayer : 0,
+          incrementSecs: timedMode ? incrementSecs : 0,
+        })
+      );
+      return;
+    }
+
     setOnlinePhase('no_players');
   };
 
   const cancelOnlineSearch = () => {
+    setOnlineError('');
     const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
+    if (onlineTransport === 'ws' && ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'cancel_queue' }));
     }
     if (cancelFirestoreQueueRef.current) {
@@ -536,6 +552,8 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
       }
 
       if (onlineTransport === 'firestore' && onlineRoomId) {
+        const prevState = gameState;
+        const prevTimers = timers;
         const moverColor = gameState.currentPlayer;
         const nextTimers = { ...timers };
         if (activeTimed) {
@@ -562,6 +580,18 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
           winnerColor: checkLocal.nextState.winner,
           blancaRemaining: nextTimers.blanca,
           negraRemaining: nextTimers.negra,
+        }).then((ok) => {
+          if (!ok) {
+            prevOnlineMoveCountRef.current = moveIndex;
+            setGameState(prevState);
+            setTimers(prevTimers);
+            playGameSound('error');
+            setOnlineError(
+              lang === 'es'
+                ? 'No se pudo enviar la jugada. Inténtalo de nuevo.'
+                : 'Could not send move. Please try again.'
+            );
+          }
         });
         return;
       }
@@ -1154,36 +1184,40 @@ export const PlayArenaView: React.FC<PlayArenaViewProps> = ({
                 </span>
               </div>
 
-              {!(wsRef.current && wsRef.current.readyState === WebSocket.OPEN) &&
-                !firebaseVerified && (
-                  <div className="p-5 rounded-xl bg-[#25221b] border border-[#d4a843]/40 space-y-3">
-                    <div>
-                      <h2 className="font-semibold text-base text-[#d4a843]">
-                        {t.onlineAuthNeededTitle}
-                      </h2>
-                      <p className="text-sm text-neutral-300 mt-1 leading-relaxed">
-                        {t.onlineAuthNeededDesc}
-                      </p>
-                    </div>
-                    {onQuickGoogleSignIn && (
-                      <button
-                        type="button"
-                        disabled={connectingGoogle}
-                        onClick={async () => {
-                          setConnectingGoogle(true);
-                          await onQuickGoogleSignIn().finally(() => setConnectingGoogle(false));
-                        }}
-                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#d4a843] hover:bg-[#e0b653] text-[#121212] font-bold text-sm transition-colors disabled:opacity-60"
-                      >
-                        <Wifi className="w-4 h-4" />
-                        <span>{t.onlineConnectGoogleBtn}</span>
-                      </button>
-                    )}
+              {!firebaseVerified && (
+                <div className="p-5 rounded-xl bg-[#25221b] border border-[#d4a843]/40 space-y-3">
+                  <div>
+                    <h2 className="font-semibold text-base text-[#d4a843]">
+                      {t.onlineAuthNeededTitle}
+                    </h2>
+                    <p className="text-sm text-neutral-300 mt-1 leading-relaxed">
+                      {t.onlineAuthNeededDesc}
+                    </p>
                   </div>
-                )}
+                  {onQuickGoogleSignIn && (
+                    <button
+                      type="button"
+                      disabled={connectingGoogle}
+                      onClick={async () => {
+                        setConnectingGoogle(true);
+                        await onQuickGoogleSignIn().finally(() => setConnectingGoogle(false));
+                      }}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#d4a843] hover:bg-[#e0b653] text-[#121212] font-bold text-sm transition-colors disabled:opacity-60"
+                    >
+                      <Wifi className="w-4 h-4" />
+                      <span>{t.onlineConnectGoogleBtn}</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
-              {((wsRef.current && wsRef.current.readyState === WebSocket.OPEN) ||
-                firebaseVerified) && (
+              {onlineError && (
+                <div className="p-3.5 rounded-xl bg-red-950/40 border border-red-500/40 text-xs text-red-200">
+                  {onlineError}
+                </div>
+              )}
+
+              {firebaseVerified && (
                 <>
                   {onlinePhase === 'idle' && (
                     <button

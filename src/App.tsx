@@ -212,6 +212,31 @@ export default function App() {
         if (cloud) {
           setUser((prev) => prev || cloud);
           syncLocalAccountProfile(cloud);
+          syncVerifiedUserToFirestore(cloud).catch(() => undefined);
+        } else {
+          const fallbackProfile: UserProfile = {
+            id: fbUser.uid,
+            username: fbUser.displayName || fbUser.email?.split('@')[0] || 'Player',
+            email: fbUser.email || '',
+            avatarUrl: fbUser.photoURL || './assets/blanca-perro.png',
+            elo: 1200,
+            coins: 100,
+            xp: 0,
+            streak: 0,
+            previousStreak: 0,
+            streakFreezes: 0,
+            hintCredits: 2,
+            undoTokens: 1,
+            lastDailyDate: null,
+            wins: 0,
+            losses: 0,
+            draws: 0,
+            completedLessons: [],
+            completedChallenges: [],
+            hideLeaderboardName: false,
+            firebaseUid: fbUser.uid,
+          };
+          syncVerifiedUserToFirestore(fallbackProfile).catch(() => undefined);
         }
         fetchLeaderboard();
       }
@@ -248,8 +273,10 @@ export default function App() {
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data) as Record<string, unknown>;
-          if (typeof msg.onlineCount === 'number') setOnlineCount(msg.onlineCount);
-          if (typeof msg.queueCount === 'number') setQueueCount(msg.queueCount);
+          if (!firebaseVerified) {
+            if (typeof msg.onlineCount === 'number') setOnlineCount(msg.onlineCount);
+            if (typeof msg.queueCount === 'number') setQueueCount(msg.queueCount);
+          }
           setWsEvent(msg);
         } catch {
           // Ignore malformed message
@@ -274,10 +301,10 @@ export default function App() {
     };
   }, [authToken, firebaseVerified]);
 
-  // Real-time Firestore Presence when WS is not connected (GitHub Pages / Cross-PC)
+  // Real-time Firestore Presence whenever signed in (unified across ais-dev, ais-pre, GitHub Pages & all PCs)
   useEffect(() => {
-    if (wsConnected || !firebaseVerified) {
-      if (!wsConnected && !firebaseVerified) {
+    if (!firebaseVerified) {
+      if (!wsConnected) {
         setOnlineCount(0);
         setQueueCount(0);
       }
